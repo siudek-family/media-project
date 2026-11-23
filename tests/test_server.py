@@ -1,10 +1,43 @@
+import asyncio
 import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from media_server import server
-from media_server.filesystem import MediaConfigurationError
+from media_server.config import IndexConfiguration
+from media_server.filesystem import InvalidMediaPath, MediaConfigurationError, MediaFileService
+from media_server.index import FileMetadata, IndexDelta, IndexDiagnostic, IndexStorage, IndexStorageError, IndexView
+from media_server.index_coordinator import IndexCoordinator, IndexMutationError
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def index_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MediaFileService:
+    root, catalog = tmp_path / "media", tmp_path / "catalog"
+    root.mkdir()
+    catalog.mkdir()
+    service = MediaFileService({"family": root}, catalog)
+    service.index_configuration = IndexConfiguration(tmp_path / "state" / "db")
+    monkeypatch.setattr(server, "media_service", service)
+    monkeypatch.setattr(server, "media_index", None)
+    return service
+
+
+async def wait_for(predicate) -> None:
+    deadline = time.monotonic() + 5
+    while not predicate():
+        if time.monotonic() > deadline:
+            pytest.fail("Timed out waiting for media index")
+        await asyncio.sleep(0.002)
 
 
 def test_server_registers_expected_tools() -> None:
@@ -18,6 +51,8 @@ def test_server_registers_expected_tools() -> None:
         "create_inventory",
         "rename_media_file",
         "move_media_file",
+        "get_media_index_status",
+        "list_indexed_media_files",
     }
 
 
@@ -61,3 +96,165 @@ def test_main_reports_configuration_failure_without_traceback(
         "No such file or directory: '/media/catalog'\n"
     )
     assert "Traceback" not in captured.err
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phase", ["loading", "scanning", "waiting"])
+async def test_lifespan_stops_worker_and_rejects_pending_commands(
+    index_service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str,
+) -> None:
+    root = tmp_path / "media"
+    (root / "source").write_bytes(b"x")
+    paused, release = threading.Event(), threading.Event()
+    if phase == "loading":
+        store = IndexStorage(index_service.index_configuration.database_path, index_service.index_root_bindings())
+        record = index_service.index_file_info("family", "source")
+        store.apply("family", (record,))
+        store.close()
+        original_load = IndexStorage.load_batch
+        def load(self, *args):
+            batch = original_load(self, *args)
+            paused.set()
+            assert release.wait(5)
+            return batch
+        monkeypatch.setattr(IndexStorage, "load_batch", load)
+    elif phase == "scanning":
+        original_walk = index_service.walk_index
+        def walk(root_id: str):
+            paused.set()
+            assert release.wait(5)
+            yield from original_walk(root_id)
+        monkeypatch.setattr(index_service, "walk_index", walk)
+    lifespan = server.index_lifespan(server.mcp)
+    await lifespan.__aenter__()
+    coordinator = server._get_media_index()
+    pending_command = None
+    shutdown = None
+    try:
+        if phase == "waiting":
+            await wait_for(lambda: coordinator.view.status("family")["state"] == "ready")
+        else:
+            assert await asyncio.to_thread(paused.wait, 5)
+            assert coordinator.view.status("family")["verified"] is False
+            pending_command = asyncio.create_task(asyncio.to_thread(coordinator.acknowledge_mutation, "family", "source", "dest"))
+            await wait_for(lambda: bool(coordinator._commands))
+        shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
+        await wait_for(coordinator._stop.is_set)
+        release.set()
+        await asyncio.wait_for(shutdown, 5)
+        if pending_command is not None:
+            with pytest.raises(IndexMutationError, match="worker stopped"):
+                await pending_command
+        assert not coordinator.running
+        assert server.media_index is None
+        if phase != "waiting":
+            assert coordinator.view.status("family")["verified"] is False
+            assert coordinator.view.status("family")["last_successful_reconciliation_at"] is None
+        with pytest.raises(IndexMutationError, match="unavailable"):
+            coordinator.acknowledge_mutation("family", "source", "dest")
+        reopened = IndexStorage(index_service.index_configuration.database_path, index_service.index_root_bindings())
+        reopened.close()
+    finally:
+        release.set()
+        if shutdown is None:
+            await lifespan.__aexit__(None, None, None)
+        elif not shutdown.done():
+            await shutdown
+
+
+@pytest.mark.anyio
+async def test_lifespan_reports_database_open_failure(index_service: MediaFileService, tmp_path: Path) -> None:
+    database = index_service.index_configuration.database_path
+    database.parent.mkdir()
+    database.write_bytes(b"corrupt")
+    with pytest.raises(IndexStorageError):
+        async with server.index_lifespan(server.mcp):
+            pytest.fail("Corrupt index must not start")
+    assert server.media_index is None
+    assert database.read_bytes() == b"corrupt"
+
+
+@pytest.mark.anyio
+async def test_mutation_acknowledgment_does_not_block_status(
+    index_service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "media" / "source").write_bytes(b"x")
+    paused, release = threading.Event(), threading.Event()
+    original_walk = index_service.walk_index
+    def walk(root_id: str):
+        paused.set()
+        assert release.wait(5)
+        yield from original_walk(root_id)
+    monkeypatch.setattr(index_service, "walk_index", walk)
+    async with server.index_lifespan(server.mcp):
+        coordinator = server._get_media_index()
+        mutation = None
+        try:
+            assert await asyncio.to_thread(paused.wait, 5)
+            mutation = asyncio.create_task(server.rename_media_file("family", "source", "destination"))
+            await wait_for(lambda: bool(coordinator._commands))
+            response = await asyncio.wait_for(server.mcp.call_tool("get_media_index_status", {"root_id": "family"}), 1)
+            assert response
+            assert not mutation.done()
+            release.set()
+            assert await asyncio.wait_for(mutation, 5) == "destination"
+            assert json.loads(server.list_indexed_media_files("family"))["records"][0]["relative_path"] == "destination"
+            with pytest.raises(InvalidMediaPath, match="traversal"):
+                await server.rename_media_file("family", "../outside", "bad")
+            (tmp_path / "media" / "album").mkdir()
+            (tmp_path / "media" / "album" / "existing").write_bytes(b"keep")
+            with pytest.raises(InvalidMediaPath, match="no overwrite"):
+                await server.move_media_file("family", "destination", "album/existing")
+            assert await server.move_media_file("family", "destination", "album/moved") == "album/moved"
+        finally:
+            release.set()
+            if mutation is not None and not mutation.done():
+                await mutation
+
+
+def test_index_queries_are_coherent_recursive_and_memory_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    view = IndexView(["family"])
+    view.publish("family", IndexDelta((
+        FileMetadata("z", "z", 1, "now"), FileMetadata("a", "nested/a", 2, "now"), FileMetadata("b", "b", 3, "now"),
+    )))
+    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=view))
+    monkeypatch.setattr(Path, "stat", lambda *args, **kwargs: pytest.fail("Query must not read filesystem"))
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: pytest.fail("Query must not open database"))
+    page = json.loads(server.list_indexed_media_files("family", 1, 1))
+    assert [item["relative_path"] for item in page["records"]] == ["nested/a"]
+    assert page["total_count"] == page["record_count"] == 3
+    assert page["revision"] == json.loads(server.get_media_index_status("family"))["revision"]
+    assert page["state"] == "loading" and page["verified"] is False
+    assert json.loads(server.list_indexed_media_files("family", 9))["records"] == []
+    view.activity("family", "ready", verified=True, timestamp="historical")
+    assert json.loads(server.get_media_index_status("family"))["verified"] is True
+    for state in ("scanning", "degraded", "error"):
+        error = IndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
+        view.activity("family", state, errors=(error,))
+        status = json.loads(server.get_media_index_status("family"))
+        assert status["state"] == state
+        assert status["verified"] is False
+        assert status["last_successful_reconciliation_at"] == "historical"
+        assert status["errors"][0]["relative_path"] == "nested/a"
+
+
+@pytest.mark.parametrize(("offset", "limit"), [(-1, 100), (0, 0), (0, 1001), (True, 100), (0, False), (0.5, 100), (0, "10")])
+def test_index_queries_reject_invalid_numeric_inputs(monkeypatch: pytest.MonkeyPatch, offset, limit) -> None:
+    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
+    with pytest.raises(MediaConfigurationError):
+        server.list_indexed_media_files("family", offset, limit)
+
+
+def test_index_queries_reject_unknown_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
+    for tool in [server.get_media_index_status, server.list_indexed_media_files]:
+        with pytest.raises(MediaConfigurationError, match="Unknown media root"):
+            tool("unknown")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("argument", [{"offset": True}, {"limit": 1.5}, {"offset": "1"}, {"limit": 1001}])
+async def test_wire_pagination_rejects_coercible_invalid_values(monkeypatch: pytest.MonkeyPatch, argument: dict) -> None:
+    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
+    with pytest.raises(Exception, match="validation error"):
+        await server.mcp.call_tool("list_indexed_media_files", {"root_id": "family", **argument})

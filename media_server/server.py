@@ -1,21 +1,52 @@
 """MCP tools for a locally configured media collection."""
 
+import asyncio
 import json
 import sys
+from contextlib import asynccontextmanager
+from typing import Annotated, AsyncIterator, Literal
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 
 from media_server.config import load_media_service
 from media_server.filesystem import MediaConfigurationError, MediaFileService
+from media_server.index_coordinator import IndexCoordinator
 
-mcp = FastMCP("media-files")
 media_service: MediaFileService | None = None
+media_index: IndexCoordinator | None = None
+
+
+@asynccontextmanager
+async def index_lifespan(_server: FastMCP) -> AsyncIterator[None]:
+    global media_index
+    service = _get_media_service()
+    if service.index_configuration is None:
+        raise MediaConfigurationError("Media index configuration is not loaded.")
+    coordinator = IndexCoordinator(service, service.index_configuration)
+    try:
+        await asyncio.to_thread(coordinator.start)
+        media_index = coordinator
+        yield
+    finally:
+        await asyncio.to_thread(coordinator.stop)
+        if media_index is coordinator:
+            media_index = None
+
+
+mcp = FastMCP("media-files", lifespan=index_lifespan)
 
 
 def _get_media_service() -> MediaFileService:
     if media_service is None:
         raise MediaConfigurationError("Media server configuration is not loaded.")
     return media_service
+
+
+def _get_media_index() -> IndexCoordinator:
+    if media_index is None:
+        raise MediaConfigurationError("Media index is not running.")
+    return media_index
 
 
 @mcp.tool()
@@ -54,24 +85,40 @@ def create_inventory(root_id: str) -> str:
     return json.dumps(_get_media_service().create_inventory(root_id))
 
 
+def _mutate_media_file(operation: Literal["rename", "move"], root_id: str, source_path: str, destination_path: str) -> str:
+    service, coordinator = _get_media_service(), _get_media_index()
+    source = service._parse_relative_path(source_path).as_posix()
+    if operation == "rename":
+        destination = service.rename_media_file(root_id, source_path, destination_path)
+    else:
+        destination = service.move_media_file(root_id, source_path, destination_path)
+    coordinator.acknowledge_mutation(root_id, source, destination)
+    return destination
+
+
 @mcp.tool()
-def rename_media_file(
-    root_id: str, source_path: str, destination_path: str
-) -> str:
+async def rename_media_file(root_id: str, source_path: str, destination_path: str) -> str:
     """Rename one regular file within its existing directory."""
-    return _get_media_service().rename_media_file(
-        root_id, source_path, destination_path
-    )
+    return await asyncio.to_thread(_mutate_media_file, "rename", root_id, source_path, destination_path)
 
 
 @mcp.tool()
-def move_media_file(
-    root_id: str, source_path: str, destination_path: str
-) -> str:
+async def move_media_file(root_id: str, source_path: str, destination_path: str) -> str:
     """Move one regular file to another existing directory in the same root."""
-    return _get_media_service().move_media_file(
-        root_id, source_path, destination_path
-    )
+    return await asyncio.to_thread(_mutate_media_file, "move", root_id, source_path, destination_path)
+
+
+@mcp.tool()
+def get_media_index_status(root_id: str) -> str:
+    """Read in-memory index activity, count, revision, freshness, and root-relative errors."""
+    return json.dumps(_get_media_index().view.status(root_id), ensure_ascii=False)
+
+
+@mcp.tool()
+def list_indexed_media_files(root_id: str, offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+                             limit: Annotated[int, Field(strict=True, ge=1, le=1000)] = 100) -> str:
+    """Read a bounded recursive memory-only page; restart pagination if its revision changes."""
+    return json.dumps(_get_media_index().view.page(root_id, offset, limit), ensure_ascii=False)
 
 
 def main() -> None:

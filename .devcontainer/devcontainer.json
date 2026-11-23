@@ -11,17 +11,33 @@
 		"ghcr.io/devcontainer-community/devcontainer-features/astral.sh-uv:1": {},
 		"ghcr.io/devcontainers/features/copilot-cli:1": {},
 		"ghcr.io/devcontainers/features/github-cli:1": {},
-		"ghcr.io/jrussellsmyth/devcontainer-features/openspec:1": {}
+		"ghcr.io/jrussellsmyth/devcontainer-features/openspec:1": {},
+		"ghcr.io/stu-bell/devcontainer-features/claude-code:0": { }
 	},
 
 	// Keep SSH keys in a Docker volume so they survive container rebuilds.
 	// Keep Copilot CLI credentials and settings in a separate persistent volume.
+	// Keep Claude Code settings, credentials and memory in a persistent volume too.
 	"mounts": [
 		"source=media_project-ssh,target=/home/vscode/.ssh,type=volume",
 		"source=media_project-copilot,target=/home/vscode/.copilot,type=volume",
+		"source=media_project-claude,target=/home/vscode/.claude,type=volume",
 		"source=/mnt/x/OneDrive/Osobiste/Media,target=/mnt/media,type=bind"
 	],
 
+	// Claude Code normally keeps ~/.claude.json outside ~/.claude; point its config dir
+	// at the volume so that file (login/onboarding state) is persisted as well.
+	"containerEnv": {
+		"CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
+	},
+
 	// Set the mounted directories' owner to vscode and apply the permissions required by SSH.
-	"postCreateCommand": "sudo chown -R vscode:vscode /home/vscode/.ssh /home/vscode/.copilot && chmod 700 /home/vscode/.ssh && find /home/vscode/.ssh -type f -exec chmod 600 {} + && python3 .devcontainer/trust_workspace.py"
+	"postCreateCommand": "sudo chown -R vscode:vscode /home/vscode/.ssh /home/vscode/.copilot /home/vscode/.claude && chmod 700 /home/vscode/.ssh && find /home/vscode/.ssh -type f -exec chmod 600 {} + && python3 .devcontainer/trust_workspace.py",
+	"customizations": {
+		"vscode": {
+			"extensions": [
+				"anthropic.claude-code"
+			]
+		}
+	}
 }

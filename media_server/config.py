@@ -1,12 +1,19 @@
 """Load and validate the local JSON configuration for the media server."""
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from media_server.filesystem import MediaConfigurationError, MediaFileService
+from media_server.filesystem import InvalidMediaPath, MediaConfigurationError, MediaFileService, _is_within, _reject_link_components
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
+
+
+@dataclass(frozen=True)
+class IndexConfiguration:
+    database_path: Path
+    reconcile_interval_seconds: float = 60
 
 
 @dataclass(frozen=True)
@@ -15,16 +22,16 @@ class MediaConfiguration:
 
     media_roots: dict[str, Path]
     catalog_root: Path
+    index: IndexConfiguration
 
 
-def parse_media_configuration(data: object) -> MediaConfiguration:
+def parse_media_configuration(data: object, config_path: Path = CONFIG_PATH) -> MediaConfiguration:
     """Validate the configuration structure and map its paths."""
-    if not isinstance(data, dict) or set(data) != {
-        "media_roots",
-        "catalog_root",
+    if not isinstance(data, dict) or not {"media_roots", "catalog_root"} <= set(data) or set(data) - {
+        "media_roots", "catalog_root", "index"
     }:
         raise MediaConfigurationError(
-            "Configuration must contain exactly 'media_roots' and 'catalog_root'."
+            "Configuration must contain exactly 'media_roots' and 'catalog_root', with optional 'index'."
         )
 
     raw_roots = data["media_roots"]
@@ -50,11 +57,27 @@ def parse_media_configuration(data: object) -> MediaConfiguration:
     if not isinstance(catalog_path, str):
         raise MediaConfigurationError("'catalog_root' must be a string path.")
 
-    return MediaConfiguration(media_roots, Path(catalog_path))
+    raw_index = data.get("index", {})
+    if not isinstance(raw_index, dict) or set(raw_index) - {"database_path", "reconcile_interval_seconds"}:
+        raise MediaConfigurationError("'index' must be an object with only 'database_path' and 'reconcile_interval_seconds'.")
+    database_path = config_path.absolute().parent / ".media-index" / "index.sqlite3"
+    if "database_path" in raw_index:
+        raw_path = raw_index["database_path"]
+        if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+            raise MediaConfigurationError("'index.database_path' must be an absolute string path.")
+        database_path = Path(raw_path)
+    interval = raw_index.get("reconcile_interval_seconds", 60)
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)) or not 0 < interval < math.inf:
+        raise MediaConfigurationError("'index.reconcile_interval_seconds' must be a positive finite number.")
+    try:
+        seconds = float(interval)
+    except OverflowError as error:
+        raise MediaConfigurationError("'index.reconcile_interval_seconds' must be a positive finite number.") from error
+    return MediaConfiguration(media_roots, Path(catalog_path), IndexConfiguration(database_path, seconds))
 
 
-def load_media_service(config_path: Path = CONFIG_PATH) -> MediaFileService:
-    """Load configuration and fail if any configured directory is unavailable."""
+def load_media_configuration(config_path: Path = CONFIG_PATH) -> MediaConfiguration:
+    """Read the shared typed configuration."""
     try:
         with config_path.open(encoding="utf-8") as config_file:
             data: object = json.load(config_file)
@@ -67,7 +90,35 @@ def load_media_service(config_path: Path = CONFIG_PATH) -> MediaFileService:
             f"Invalid JSON in media server configuration at {config_path}: {error}"
         ) from error
 
-    config = parse_media_configuration(data)
+    return parse_media_configuration(data, config_path)
+
+
+def validate_index_location(config: MediaConfiguration) -> None:
+    """Validate dedicated state without creating any configured directories."""
+    database = config.index.database_path
+    try:
+        _reject_link_components(database)
+        resolved = database.resolve(strict=False)
+        for directory in [*config.media_roots.values(), config.catalog_root]:
+            directory = directory.resolve(strict=False)
+            if _is_within(resolved.parent, directory) or _is_within(directory, resolved.parent):
+                raise MediaConfigurationError("Index state directory must be separate from media roots and catalog.")
+        for candidate in [database, *[Path(str(database) + suffix) for suffix in [".owner", ".owner-journal", "-journal", "-wal", "-shm"]]]:
+            _reject_link_components(candidate)
+            if candidate.exists() and not candidate.is_file():
+                raise MediaConfigurationError("Index database and sidecar destinations must be regular files.")
+        for parent in database.parents:
+            if parent.exists() and not parent.is_dir():
+                raise MediaConfigurationError("Index state parent must be a directory.")
+    except (OSError, InvalidMediaPath) as error:
+        raise MediaConfigurationError(f"Cannot validate index state location: {error}") from error
+
+
+def load_media_service(config_path: Path = CONFIG_PATH) -> MediaFileService:
+    """Load configuration and fail if any configured directory is unavailable."""
+    config = load_media_configuration(config_path)
     service = MediaFileService(config.media_roots, config.catalog_root)
     service.validate_configuration()
+    validate_index_location(config)
+    service.index_configuration = config.index
     return service

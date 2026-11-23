@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import stat
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
-from typing import Any, Iterator
+from typing import Any, Generator, Iterator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from media_server.config import IndexConfiguration
+    from media_server.index import FileMetadata, IndexDiagnostic
 
 
 class MediaAccessError(Exception):
@@ -58,6 +64,7 @@ class MediaFileService:
     """Expose filesystem operations limited to explicit media roots."""
 
     def __init__(self, media_roots: dict[str, Path], catalog_root: Path) -> None:
+        self.index_configuration: IndexConfiguration | None = None
         self._media_roots = {
             root_id: Path(root_path) for root_id, root_path in media_roots.items()
         }
@@ -66,6 +73,10 @@ class MediaFileService:
     def configured_roots(self) -> list[dict[str, str]]:
         """Return configured root identifiers without revealing host paths."""
         return [{"root_id": root_id} for root_id in sorted(self._media_roots)]
+
+    def index_root_bindings(self) -> dict[str, Path]:
+        """Return validated internal root bindings, never a public tool result."""
+        return {root_id: self._get_root(root_id) for root_id in self._media_roots}
 
     def validate_configuration(self) -> None:
         """Validate all configured roots and the existing separate catalog."""
@@ -167,6 +178,9 @@ class MediaFileService:
     def _file_record(path: Path, relative_path: Path) -> dict[str, Any]:
         """Return basic metadata for one regular file."""
         file_stat = path.stat(follow_symlinks=False)
+        attributes = getattr(file_stat, "st_file_attributes", 0)
+        if not stat.S_ISREG(file_stat.st_mode) or attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+            raise InvalidMediaPath("The requested path is not a regular file.")
         return {
             "filename": path.name,
             "relative_path": relative_path.as_posix(),
@@ -224,11 +238,7 @@ class MediaFileService:
         def walk(directory: Path) -> Iterator[Path]:
             with os.scandir(directory) as entries:
                 sorted_entries = sorted(entries, key=lambda item: item.name.casefold())
-            if any(
-                entry.name == "no_media.json"
-                and entry.is_file(follow_symlinks=False)
-                for entry in sorted_entries
-            ):
+            if self._has_no_media_marker(directory):
                 return
 
             for entry in sorted_entries:
@@ -243,6 +253,70 @@ class MediaFileService:
                     yield entry_path
 
         yield from walk(root)
+
+    @staticmethod
+    def _has_no_media_marker(directory: Path) -> bool:
+        marker = directory / "no_media.json"
+        try:
+            marker_stat = marker.lstat()
+        except FileNotFoundError:
+            return False
+        return stat.S_ISREG(marker_stat.st_mode) and not _is_link_or_reparse_point(marker)
+
+    def index_file_info(self, root_id: str, relative_path: str) -> FileMetadata | None:
+        """Read live metadata only when every ancestor is eligible."""
+        from media_server.index import FileMetadata
+
+        root, path = self._resolve_media_path(root_id, relative_path)
+        directory = path.parent
+        while True:
+            if self._has_no_media_marker(directory):
+                return None
+            if directory == root:
+                break
+            directory = directory.parent
+        return FileMetadata(**self._file_record(path, path.relative_to(root)))
+
+    def walk_index(self, root_id: str) -> Generator[FileMetadata | IndexDiagnostic | None, None, None]:
+        """Yield metadata, incomplete observations, and cooperative directory boundaries."""
+        from media_server.index import IndexDiagnostic
+
+        try:
+            root = self._get_root(root_id)
+        except (OSError, MediaAccessError) as error:
+            logging.getLogger(__name__).warning("Index root %s unavailable: %s", root_id, error)
+            yield IndexDiagnostic(root_id, ".", "unavailable", "Media root is unavailable or unsafe.")
+            return
+        pending = [root]
+        while pending:
+            directory = pending.pop()
+            relative = directory.relative_to(root).as_posix()
+            try:
+                self._resolve_media_path(root_id, relative, allow_root=True)
+                if self._has_no_media_marker(directory):
+                    yield None
+                    continue
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        path = Path(entry.path)
+                        relative_path = path.relative_to(root).as_posix()
+                        try:
+                            _reject_link_components(path)
+                            entry_stat = path.lstat()
+                            if stat.S_ISDIR(entry_stat.st_mode):
+                                pending.append(path)
+                                yield None
+                            elif stat.S_ISREG(entry_stat.st_mode):
+                                yield self.index_file_info(root_id, relative_path)
+                            else:
+                                yield None
+                        except (OSError, MediaAccessError) as error:
+                            logging.getLogger(__name__).warning("Index observation %s/%s failed: %s", root_id, relative_path, error)
+                            yield IndexDiagnostic(root_id, relative_path, "incomplete", "File observation failed or the path is unsafe.")
+                yield None
+            except (OSError, MediaAccessError) as error:
+                logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, relative, error)
+                yield IndexDiagnostic(root_id, relative, "incomplete", "Directory observation failed or the path is unsafe.")
 
     def create_inventory(self, root_id: str) -> dict[str, int]:
         """Create missing per-file JSON records in the separate catalog."""

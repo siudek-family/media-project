@@ -109,3 +109,55 @@ def test_fails_fast_when_configured_directory_is_missing(
 
     with pytest.raises(MediaConfigurationError, match="unavailable"):
         load_media_service(config_path)
+
+
+def test_index_defaults_and_overrides(tmp_path: Path) -> None:
+    data = {"media_roots": {"family": str(tmp_path / "media")}, "catalog_root": str(tmp_path / "catalog")}
+    config_path = tmp_path / "config.json"
+    assert parse_media_configuration(data, config_path).index.database_path == tmp_path / ".media-index" / "index.sqlite3"
+    assert parse_media_configuration(data, config_path).index.reconcile_interval_seconds == 60
+    for settings in [{}, {"database_path": str(tmp_path / "state" / "custom.db"), "reconcile_interval_seconds": 0.25}]:
+        config = parse_media_configuration({**data, "index": settings}, config_path)
+        assert config.index.reconcile_interval_seconds == settings.get("reconcile_interval_seconds", 60)
+        assert config.index.database_path == Path(settings.get("database_path", str(tmp_path / ".media-index" / "index.sqlite3")))
+
+
+@pytest.mark.parametrize("settings", [
+    None, [], {"extra": 1}, {"database_path": "relative.db"}, {"database_path": 42},
+    *[{"reconcile_interval_seconds": value} for value in [True, False, None, "60", 0, -1, float("inf"), float("nan"), 10**1000]],
+])
+def test_rejects_invalid_index_settings(settings: object) -> None:
+    with pytest.raises(MediaConfigurationError, match="index"):
+        parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "index": settings})
+
+
+@pytest.mark.parametrize("destination", ["media/state.db", "catalog/state.db", "state.db", "directory", "blocked/state.db", "link/db"])
+def test_rejects_unsafe_index_location(tmp_path: Path, destination: str) -> None:
+    media, catalog = tmp_path / "media", tmp_path / "catalog"
+    media.mkdir()
+    catalog.mkdir()
+    (tmp_path / "directory").mkdir()
+    (tmp_path / "blocked").write_text("not a directory")
+    (tmp_path / "link").symlink_to(tmp_path / "directory", target_is_directory=True)
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({
+        "media_roots": {"family": str(media)}, "catalog_root": str(catalog),
+        "index": {"database_path": str(tmp_path / destination)},
+    }))
+    with pytest.raises(MediaConfigurationError):
+        load_media_service(config_path)
+    assert not (media / "state.db").exists()
+    assert not (catalog / "state.db").exists()
+
+
+def test_rejects_linked_database(tmp_path: Path) -> None:
+    media, catalog, state = tmp_path / "media", tmp_path / "catalog", tmp_path / "state"
+    for directory in [media, catalog, state]:
+        directory.mkdir()
+    (state / "db").symlink_to(tmp_path / "missing")
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({
+        "media_roots": {"family": str(media)}, "catalog_root": str(catalog), "index": {"database_path": str(state / "db")},
+    }))
+    with pytest.raises(MediaConfigurationError, match="Links"):
+        load_media_service(config_path)

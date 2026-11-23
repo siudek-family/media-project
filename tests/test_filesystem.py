@@ -12,6 +12,7 @@ from media_server.filesystem import (
     MediaConfigurationError,
     MediaFileService,
 )
+from media_server.index import FileMetadata, IndexDiagnostic
 
 
 @pytest.fixture
@@ -221,3 +222,56 @@ def test_rejects_symlinked_directory_during_inventory(
 
     with pytest.raises(InvalidMediaPath, match="Links"):
         service.create_inventory("family")
+
+
+def test_read_only_index_traversal_and_ancestor_eligibility(
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "media"
+    (root / "extensionless").write_bytes(b"x")
+    (root / "anything.arbitrary").write_bytes(b"x")
+    nested = root / "excluded" / "nested"
+    nested.mkdir(parents=True)
+    (nested.parent / "no_media.json").write_text("{}")
+    (nested / "secret").write_bytes(b"x")
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: pytest.fail("Index must not read or write content"))
+    monkeypatch.setattr(service, "compute_checksum", lambda *args: pytest.fail("Index must not compute checksums"))
+    observations = list(service.walk_index("family"))
+    assert {item.relative_path for item in observations if isinstance(item, FileMetadata)} == {"extensionless", "anything.arbitrary"}
+    assert not any(isinstance(item, IndexDiagnostic) for item in observations)
+    assert service.index_file_info("family", "excluded/nested/secret") is None
+    assert not (tmp_path / "catalog").exists()
+
+
+@pytest.mark.parametrize("failure", ["link", "permission", "disappearance", "reparse"])
+def test_index_reports_incomplete_paths_and_continues(
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    root = tmp_path / "media"
+    (root / "good").write_bytes(b"x")
+    (root / "bad").mkdir()
+    (root / "bad" / "file").write_bytes(b"x")
+    if failure == "link":
+        (root / "unsafe").symlink_to(tmp_path, target_is_directory=True)
+    elif failure == "permission":
+        original_scandir = filesystem.os.scandir
+        def scandir(path: Path):
+            if Path(path).name == "bad":
+                raise PermissionError("simulated")
+            return original_scandir(path)
+        monkeypatch.setattr(filesystem.os, "scandir", scandir)
+    elif failure == "disappearance":
+        original_info = service.index_file_info
+        def info(root_id: str, path: str):
+            if path == "bad/file":
+                raise FileNotFoundError("simulated")
+            return original_info(root_id, path)
+        monkeypatch.setattr(service, "index_file_info", info)
+    else:
+        original_check = filesystem._is_link_or_reparse_point
+        monkeypatch.setattr(filesystem, "_is_link_or_reparse_point", lambda path: path.name == "bad" or original_check(path))
+    observations = list(service.walk_index("family"))
+    assert "good" in {item.relative_path for item in observations if isinstance(item, FileMetadata)}
+    errors = [item for item in observations if isinstance(item, IndexDiagnostic)]
+    assert errors
+    assert all(str(tmp_path) not in item.message for item in errors)
