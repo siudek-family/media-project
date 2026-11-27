@@ -4,13 +4,8 @@
       "tools": [
         "*"
       ],
-      "type": "stdio",
-      "command": "uv",
-      "args": [
-        "run",
-        "--locked",
-        "media-mcp"
-      ]
+      "type": "http",
+      "url": "http://media-mcp:8000/mcp"
     }
   }
 }

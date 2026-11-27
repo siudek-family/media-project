@@ -2,28 +2,25 @@
 // README at: https://github.com/devcontainers/templates/tree/main/src/python
 {
 	"name": "media_project",
-	// Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
-	"image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+	// Two containers (see docker-compose.yml): this "dev" container has no access to the media
+	// library; only the separate "media-mcp" container mounts it and serves it over MCP.
+	"dockerComposeFile": "docker-compose.yml",
+	"service": "dev",
+	"runServices": ["dev", "media-mcp"],
+	"workspaceFolder": "/workspaces/media-project",
+	"shutdownAction": "stopCompose",
 
 	// https://containers.dev/features
 	"features": {
-		"ghcr.io/devcontainers/features/python:1": {},
+		"ghcr.io/devcontainers/features/python:1.8.1": {},
 		"ghcr.io/devcontainer-community/devcontainer-features/astral.sh-uv:1": {},
-		"ghcr.io/devcontainers/features/copilot-cli:1": {},
+		"ghcr.io/devcontainers/features/copilot-cli:1.1.4": {},
 		"ghcr.io/devcontainers/features/github-cli:1": {},
 		"ghcr.io/jrussellsmyth/devcontainer-features/openspec:1": {},
 		"ghcr.io/stu-bell/devcontainer-features/claude-code:0": { }
 	},
 
-	// Keep SSH keys in a Docker volume so they survive container rebuilds.
-	// Keep Copilot CLI credentials and settings in a separate persistent volume.
-	// Keep Claude Code settings, credentials and memory in a persistent volume too.
-	"mounts": [
-		"source=media_project-ssh,target=/home/vscode/.ssh,type=volume",
-		"source=media_project-copilot,target=/home/vscode/.copilot,type=volume",
-		"source=media_project-claude,target=/home/vscode/.claude,type=volume",
-		"source=/mnt/x/OneDrive/Osobiste/Media,target=/mnt/media,type=bind"
-	],
+	// SSH keys, Copilot CLI and Claude Code state live in named volumes declared in docker-compose.yml.
 
 	// Claude Code normally keeps ~/.claude.json outside ~/.claude; point its config dir
 	// at the volume so that file (login/onboarding state) is persisted as well.

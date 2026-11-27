@@ -1,0 +1,39 @@
+# Two containers:
+# - dev: VS Code, Claude Code and the other tools. It has NO access to the media library.
+# - media-mcp: the media MCP server, the only container that mounts /mnt/media.
+# They talk over the internal compose network at http://media-mcp:8000/mcp; no port is published to the host.
+name: media_project
+
+services:
+  dev:
+    image: mcr.microsoft.com/devcontainers/base:ubuntu
+    command: sleep infinity
+    volumes:
+      - ..:/workspaces/media-project:cached
+      # Keep SSH keys, Copilot CLI and Claude Code state in volumes so they survive rebuilds.
+      - ssh:/home/vscode/.ssh
+      - copilot:/home/vscode/.copilot
+      - claude:/home/vscode/.claude
+    depends_on:
+      - media-mcp
+
+  media-mcp:
+    build:
+      context: ..
+      dockerfile: .devcontainer/media-mcp/Dockerfile
+    restart: unless-stopped
+    environment:
+      MEDIA_MCP_ALLOWED_HOSTS: "media-mcp:*"
+    volumes:
+      - /mnt/x/OneDrive/Osobiste/Media:/mnt/media
+      - media-index:/app/media_server/.media-index
+
+volumes:
+  ssh:
+    name: media_project-ssh
+  copilot:
+    name: media_project-copilot
+  claude:
+    name: media_project-claude
+  media-index:
+    name: media_project-media-index

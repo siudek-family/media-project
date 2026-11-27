@@ -44,6 +44,29 @@ It does not read arbitrary file contents, delete or copy files, follow symbolic 
    dependencies from `uv.lock`, then starts the server over stdio. No manual
    environment setup or `pip` command is needed for normal use.
 
+### Dev container: two containers
+
+The dev container (`.devcontainer/`) runs as two Docker Compose services so that
+the AI tools in the workspace cannot read the media library directly:
+
+- `dev` runs VS Code, Claude Code and Copilot CLI. It does **not** mount
+  `/mnt/media`.
+- `media-mcp` is the only container that mounts the library. It runs
+  this server from an image built from `.devcontainer/media-mcp/Dockerfile`,
+  with `MEDIA_MCP_TRANSPORT=streamable-http`, and serves
+  `http://media-mcp:8000/mcp` on the internal compose network only.
+  `.mcp.json` points Claude Code at that URL.
+
+The server code is copied into the `media-mcp` image when it is built, so code
+changes made in `dev` take effect only after you rebuild that container. Review
+changes to `media_server/` before rebuilding. The index database lives in the
+`media_project-media-index` volume.
+
+Outside the container, `uv run --locked media-mcp` still serves over stdio.
+`MEDIA_MCP_TRANSPORT` (`stdio` or `streamable-http`), `MEDIA_MCP_HOST`,
+`MEDIA_MCP_PORT` and `MEDIA_MCP_ALLOWED_HOSTS` (comma-separated `Host` header
+patterns such as `media-mcp:*`, in addition to localhost) configure the HTTP transport.
+
 The environment is checked on every start; synchronized packages are reused
 without requesting upgrades. Installation may require internet access and makes
 the first start slower. `uv` writes setup output to stderr so stdout remains

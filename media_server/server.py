@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import os
 import sys
 from contextlib import asynccontextmanager
 from typing import Annotated, AsyncIterator, Literal
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
 
 from media_server.config import load_media_service
@@ -121,12 +123,36 @@ def list_indexed_media_files(root_id: str, offset: Annotated[int, Field(strict=T
     return json.dumps(_get_media_index().view.page(root_id, offset, limit), ensure_ascii=False)
 
 
+def _configure_http_transport() -> None:
+    """Listen on MEDIA_MCP_HOST:MEDIA_MCP_PORT and accept only Host headers from MEDIA_MCP_ALLOWED_HOSTS."""
+    host = os.environ.get("MEDIA_MCP_HOST", "127.0.0.1")
+    port_text = os.environ.get("MEDIA_MCP_PORT", "8000")
+    if not port_text.isdigit() or not 0 < int(port_text) < 65536:
+        raise MediaConfigurationError(f"MEDIA_MCP_PORT must be a TCP port number, got {port_text!r}.")
+    allowed_hosts = [item.strip() for item in os.environ.get("MEDIA_MCP_ALLOWED_HOSTS", "").split(",") if item.strip()]
+    mcp.settings.host = host
+    mcp.settings.port = int(port_text)
+    mcp.settings.transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[*allowed_hosts, "127.0.0.1:*", "localhost:*", "[::1]:*"],
+        allowed_origins=[],
+    )
+
+
 def main() -> None:
-    """Start the MCP server over stdio."""
+    """Start the MCP server over stdio, or over streamable HTTP when MEDIA_MCP_TRANSPORT=streamable-http."""
     global media_service
+    transport = os.environ.get("MEDIA_MCP_TRANSPORT", "stdio")
     try:
+        if transport == "streamable-http":
+            _configure_http_transport()
+        elif transport != "stdio":
+            raise MediaConfigurationError(f"MEDIA_MCP_TRANSPORT must be 'stdio' or 'streamable-http', got {transport!r}.")
         media_service = load_media_service()
     except MediaConfigurationError as error:
         print(f"Media MCP server failed to start: {error}", file=sys.stderr)
         raise SystemExit(1) from None
-    mcp.run()
+    if transport == "stdio":
+        mcp.run()
+    else:
+        mcp.run(transport="streamable-http")

@@ -1,0 +1,14 @@
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/.media-index
+**/.mypy_cache
+**/.pytest_cache
+.git
+.claude
+.agents
+.github
+.vscode
+tests
+openspec
+media_server/openspec

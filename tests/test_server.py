@@ -258,3 +258,39 @@ async def test_wire_pagination_rejects_coercible_invalid_values(monkeypatch: pyt
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
     with pytest.raises(Exception, match="validation error"):
         await server.mcp.call_tool("list_indexed_media_files", {"root_id": "family", **argument})
+
+
+def test_main_serves_streamable_http_with_configured_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setenv("MEDIA_MCP_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("MEDIA_MCP_HOST", "0.0.0.0")
+    monkeypatch.setenv("MEDIA_MCP_PORT", "8123")
+    monkeypatch.setenv("MEDIA_MCP_ALLOWED_HOSTS", "media-mcp:*, other:8123")
+    monkeypatch.setattr(server, "load_media_service", lambda: SimpleNamespace())
+    monkeypatch.setattr(server.mcp, "settings", server.mcp.settings.model_copy())
+    monkeypatch.setattr(server.mcp, "run", lambda **kwargs: calls.append(kwargs))
+
+    server.main()
+
+    assert calls == [{"transport": "streamable-http"}]
+    assert (server.mcp.settings.host, server.mcp.settings.port) == ("0.0.0.0", 8123)
+    security = server.mcp.settings.transport_security
+    assert security is not None and security.enable_dns_rebinding_protection
+    assert security.allowed_hosts[:2] == ["media-mcp:*", "other:8123"]
+
+
+@pytest.mark.parametrize(("variable", "value"), [("MEDIA_MCP_TRANSPORT", "sse"), ("MEDIA_MCP_PORT", "abc")])
+def test_main_rejects_invalid_transport_settings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], variable: str, value: str
+) -> None:
+    monkeypatch.setenv("MEDIA_MCP_TRANSPORT", "streamable-http")
+    monkeypatch.setenv(variable, value)
+    monkeypatch.setattr(server, "load_media_service", lambda: pytest.fail("Configuration should not load."))
+    monkeypatch.setattr(server.mcp, "settings", server.mcp.settings.model_copy())
+    monkeypatch.setattr(server.mcp, "run", lambda **kwargs: pytest.fail("Server should not start."))
+
+    with pytest.raises(SystemExit) as exc_info:
+        server.main()
+
+    assert exc_info.value.code == 1
+    assert capsys.readouterr().err.startswith("Media MCP server failed to start: ")
