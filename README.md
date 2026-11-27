@@ -72,8 +72,13 @@ without requesting upgrades. Installation may require internet access and makes
 the first start slower. `uv` writes setup output to stderr so stdout remains
 reserved for MCP messages. If setup fails or the lockfile is out of date, `uv`
 reports the error and does not start the server. Only runtime dependencies are installed;
-test dependencies remain a separate development step. The MCP SDK is restricted
-to version 1.x because this server uses its `FastMCP` API.
+test dependencies remain a separate development step. The server uses the MCP
+Python SDK 2.x (`MCPServer`) and is restricted to `mcp>=2.3,<3`. It reports the
+`media-mcp` package version from `pyproject.toml` as its MCP `serverInfo.version`.
+The index is started once per process and shared by every client session, and
+synchronous tools run on SDK worker threads, so a long checksum does not block
+other clients. Media errors (invalid paths, indexing failures) reach the client
+as tool errors with their message; other failures are reported without details.
 
 ### Persistent index configuration
 
@@ -111,7 +116,9 @@ Only one server may own a database at a time. A session-exclusive SQLite
 data commits. Separate instances require separate dedicated databases. Do not
 remove or replace ownership/state files while a server is running.
 
-An open failure is a startup error. Later loading/writing failures are visible
+An open failure is a startup error: the storage details go to stderr and the
+process exits non-zero (over HTTP, uvicorn reports "Application startup failed").
+Later loading/writing failures are visible
 as index errors and logged to stderr; committed memory is not replaced with a
 false empty/complete result. Recoverable failures are retried. Corrupt,
 unrecognized, or unsupported storage is **never reset automatically**: stop the

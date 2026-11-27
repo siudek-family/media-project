@@ -5,7 +5,6 @@ import json
 import sys
 import threading
 import time
-from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -44,7 +43,7 @@ def run_child(config_path: Path, control: Path) -> None:
 
 async def call_json(session: ClientSession, name: str, **arguments) -> dict:
     result = await session.call_tool(name, arguments)
-    assert not result.isError
+    assert not result.is_error
     assert len(result.content) == 1 and isinstance(result.content[0], TextContent)
     return json.loads(result.content[0].text)
 
@@ -77,7 +76,7 @@ async def test_stdio_discovery_restart_recovery_and_cleanup(tmp_path: Path) -> N
         )
         with (control / "stderr").open("w+") as error_log:
             async with stdio_client(parameters, errlog=error_log) as (read, write):
-                async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=5)) as session:
+                async with ClientSession(read, write, read_timeout_seconds=5) as session:
                     await session.initialize()
                     await wait_path(control / "paused")
                     status = await asyncio.wait_for(call_json(session, "get_media_index_status", root_id="family"), 1)

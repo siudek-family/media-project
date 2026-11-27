@@ -1,9 +1,6 @@
 {
   "mcpServers": {
     "media_files": {
-      "tools": [
-        "*"
-      ],
       "type": "http",
       "url": "http://media-mcp:8000/mcp"
     }

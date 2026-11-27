@@ -1,18 +1,23 @@
 """MCP tools for a locally configured media collection."""
 
 import asyncio
+import functools
+import inspect
 import json
 import os
 import sys
 from contextlib import asynccontextmanager
-from typing import Annotated, AsyncIterator, Literal
+from importlib.metadata import version
+from typing import Annotated, Any, AsyncIterator, Callable, Literal, NamedTuple, TypeVar
 
-from mcp.server.fastmcp import FastMCP
+import anyio
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
 
 from media_server.config import load_media_service
-from media_server.filesystem import MediaConfigurationError, MediaFileService
+from media_server.filesystem import MediaAccessError, MediaConfigurationError, MediaFileService
 from media_server.index_coordinator import IndexCoordinator
 
 media_service: MediaFileService | None = None
@@ -20,23 +25,56 @@ media_index: IndexCoordinator | None = None
 
 
 @asynccontextmanager
-async def index_lifespan(_server: FastMCP) -> AsyncIterator[None]:
+async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
+    """Run the media index for the server's lifetime; the SDK enters this once per process, shared by all sessions."""
     global media_index
     service = _get_media_service()
     if service.index_configuration is None:
         raise MediaConfigurationError("Media index configuration is not loaded.")
     coordinator = IndexCoordinator(service, service.index_configuration)
     try:
-        await asyncio.to_thread(coordinator.start)
+        # Shielded so that cancellation (shutdown, Ctrl+C) cannot abandon a half-started or half-stopped worker
+        # that still holds the exclusive database lock.
+        with anyio.CancelScope(shield=True):
+            await asyncio.to_thread(coordinator.start)
         media_index = coordinator
         yield
     finally:
-        await asyncio.to_thread(coordinator.stop)
+        with anyio.CancelScope(shield=True):
+            await asyncio.to_thread(coordinator.stop)
         if media_index is coordinator:
             media_index = None
 
 
-mcp = FastMCP("media-files", lifespan=index_lifespan)
+mcp = MCPServer("media-files", version=version("media-mcp"), lifespan=index_lifespan)
+
+_Tool = TypeVar("_Tool", bound=Callable[..., Any])
+
+
+def _tool(fn: _Tool) -> _Tool:
+    """Register fn as an MCP tool; anticipated media errors reach the client as readable tool errors.
+
+    The SDK hides the message of every exception other than ToolError, but these messages (for example
+    "Filesystem operation succeeded but indexing failed... Do not blindly retry") are meant for the client.
+    The undecorated function is returned so it can still be called directly.
+    """
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except MediaAccessError as error:
+                raise ToolError(str(error)) from error
+        mcp.add_tool(async_wrapper)
+    else:
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(*args, **kwargs)
+            except MediaAccessError as error:
+                raise ToolError(str(error)) from error
+        mcp.add_tool(wrapper)
+    return fn
 
 
 def _get_media_service() -> MediaFileService:
@@ -51,13 +89,13 @@ def _get_media_index() -> IndexCoordinator:
     return media_index
 
 
-@mcp.tool()
+@_tool
 def list_configured_roots() -> str:
     """List configured media-root identifiers without revealing host paths."""
     return json.dumps(_get_media_service().configured_roots())
 
 
-@mcp.tool()
+@_tool
 def list_media_files(root_id: str, directory: str = ".") -> str:
     """List regular files and basic metadata in a configured directory."""
     return json.dumps(
@@ -66,7 +104,7 @@ def list_media_files(root_id: str, directory: str = ".") -> str:
     )
 
 
-@mcp.tool()
+@_tool
 def get_file_info(root_id: str, relative_path: str) -> str:
     """Read basic metadata for one regular media file."""
     return json.dumps(
@@ -75,13 +113,13 @@ def get_file_info(root_id: str, relative_path: str) -> str:
     )
 
 
-@mcp.tool()
+@_tool
 def compute_checksum(root_id: str, relative_path: str) -> str:
     """Calculate the SHA-256 checksum of one media file."""
     return _get_media_service().compute_checksum(root_id, relative_path)
 
 
-@mcp.tool()
+@_tool
 def create_inventory(root_id: str) -> str:
     """Create missing per-file JSON inventory records in the catalog."""
     return json.dumps(_get_media_service().create_inventory(root_id))
@@ -98,45 +136,50 @@ def _mutate_media_file(operation: Literal["rename", "move"], root_id: str, sourc
     return destination
 
 
-@mcp.tool()
-async def rename_media_file(root_id: str, source_path: str, destination_path: str) -> str:
+@_tool
+def rename_media_file(root_id: str, source_path: str, destination_path: str) -> str:
     """Rename one regular file within its existing directory."""
-    return await asyncio.to_thread(_mutate_media_file, "rename", root_id, source_path, destination_path)
+    return _mutate_media_file("rename", root_id, source_path, destination_path)
 
 
-@mcp.tool()
-async def move_media_file(root_id: str, source_path: str, destination_path: str) -> str:
+@_tool
+def move_media_file(root_id: str, source_path: str, destination_path: str) -> str:
     """Move one regular file to another existing directory in the same root."""
-    return await asyncio.to_thread(_mutate_media_file, "move", root_id, source_path, destination_path)
+    return _mutate_media_file("move", root_id, source_path, destination_path)
 
 
-@mcp.tool()
+@_tool
 def get_media_index_status(root_id: str) -> str:
     """Read in-memory index activity, count, revision, freshness, and root-relative errors."""
     return json.dumps(_get_media_index().view.status(root_id), ensure_ascii=False)
 
 
-@mcp.tool()
+@_tool
 def list_indexed_media_files(root_id: str, offset: Annotated[int, Field(strict=True, ge=0)] = 0,
                              limit: Annotated[int, Field(strict=True, ge=1, le=1000)] = 100) -> str:
     """Read a bounded recursive memory-only page; restart pagination if its revision changes."""
     return json.dumps(_get_media_index().view.page(root_id, offset, limit), ensure_ascii=False)
 
 
-def _configure_http_transport() -> None:
+class HttpOptions(NamedTuple):
+    host: str
+    port: int
+    transport_security: TransportSecuritySettings
+
+
+def _http_options() -> HttpOptions:
     """Listen on MEDIA_MCP_HOST:MEDIA_MCP_PORT and accept only Host headers from MEDIA_MCP_ALLOWED_HOSTS."""
     host = os.environ.get("MEDIA_MCP_HOST", "127.0.0.1")
     port_text = os.environ.get("MEDIA_MCP_PORT", "8000")
-    if not port_text.isdigit() or not 0 < int(port_text) < 65536:
+    if not (port_text.isascii() and port_text.isdigit()) or not 0 < int(port_text) < 65536:
         raise MediaConfigurationError(f"MEDIA_MCP_PORT must be a TCP port number, got {port_text!r}.")
     allowed_hosts = [item.strip() for item in os.environ.get("MEDIA_MCP_ALLOWED_HOSTS", "").split(",") if item.strip()]
-    mcp.settings.host = host
-    mcp.settings.port = int(port_text)
-    mcp.settings.transport_security = TransportSecuritySettings(
+    security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=[*allowed_hosts, "127.0.0.1:*", "localhost:*", "[::1]:*"],
         allowed_origins=[],
     )
+    return HttpOptions(host, int(port_text), security)
 
 
 def main() -> None:
@@ -144,15 +187,16 @@ def main() -> None:
     global media_service
     transport = os.environ.get("MEDIA_MCP_TRANSPORT", "stdio")
     try:
-        if transport == "streamable-http":
-            _configure_http_transport()
-        elif transport != "stdio":
+        http = _http_options() if transport == "streamable-http" else None
+        if http is None and transport != "stdio":
             raise MediaConfigurationError(f"MEDIA_MCP_TRANSPORT must be 'stdio' or 'streamable-http', got {transport!r}.")
         media_service = load_media_service()
     except MediaConfigurationError as error:
         print(f"Media MCP server failed to start: {error}", file=sys.stderr)
         raise SystemExit(1) from None
-    if transport == "stdio":
+    # An index that cannot open fails the lifespan: the worker logs the storage details to stderr and the process
+    # exits non-zero (stdio re-raises; uvicorn reports "Application startup failed" and exits with code 3).
+    if http is None:
         mcp.run()
     else:
-        mcp.run(transport="streamable-http")
+        mcp.run(transport="streamable-http", host=http.host, port=http.port, transport_security=http.transport_security)

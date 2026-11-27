@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import anyio
 import pytest
 
 from media_server import server
@@ -13,6 +14,8 @@ from media_server.config import IndexConfiguration
 from media_server.filesystem import InvalidMediaPath, MediaConfigurationError, MediaFileService
 from media_server.index import FileMetadata, IndexDelta, IndexDiagnostic, IndexStorage, IndexStorageError, IndexView
 from media_server.index_coordinator import IndexCoordinator, IndexMutationError
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 
 
 @pytest.fixture
@@ -186,26 +189,32 @@ async def test_mutation_acknowledgment_does_not_block_status(
         assert release.wait(5)
         yield from original_walk(root_id)
     monkeypatch.setattr(index_service, "walk_index", walk)
+    def text(result) -> str:
+        assert len(result.content) == 1
+        return result.content[0].text
+
     async with server.index_lifespan(server.mcp):
         coordinator = server._get_media_index()
         mutation = None
         try:
             assert await asyncio.to_thread(paused.wait, 5)
-            mutation = asyncio.create_task(server.rename_media_file("family", "source", "destination"))
+            rename = {"root_id": "family", "source_path": "source", "destination_path": "destination"}
+            mutation = asyncio.create_task(server.mcp.call_tool("rename_media_file", rename))
             await wait_for(lambda: bool(coordinator._commands))
             response = await asyncio.wait_for(server.mcp.call_tool("get_media_index_status", {"root_id": "family"}), 1)
             assert response
             assert not mutation.done()
             release.set()
-            assert await asyncio.wait_for(mutation, 5) == "destination"
+            assert text(await asyncio.wait_for(mutation, 5)) == "destination"
             assert json.loads(server.list_indexed_media_files("family"))["records"][0]["relative_path"] == "destination"
-            with pytest.raises(InvalidMediaPath, match="traversal"):
-                await server.rename_media_file("family", "../outside", "bad")
+            with pytest.raises(ToolError, match="traversal"):
+                await server.mcp.call_tool("rename_media_file", {**rename, "source_path": "../outside"})
             (tmp_path / "media" / "album").mkdir()
             (tmp_path / "media" / "album" / "existing").write_bytes(b"keep")
-            with pytest.raises(InvalidMediaPath, match="no overwrite"):
-                await server.move_media_file("family", "destination", "album/existing")
-            assert await server.move_media_file("family", "destination", "album/moved") == "album/moved"
+            move = {"root_id": "family", "source_path": "destination"}
+            with pytest.raises(ToolError, match="no overwrite"):
+                await server.mcp.call_tool("move_media_file", {**move, "destination_path": "album/existing"})
+            assert text(await server.mcp.call_tool("move_media_file", {**move, "destination_path": "album/moved"})) == "album/moved"
         finally:
             release.set()
             if mutation is not None and not mutation.done():
@@ -267,26 +276,25 @@ def test_main_serves_streamable_http_with_configured_hosts(monkeypatch: pytest.M
     monkeypatch.setenv("MEDIA_MCP_PORT", "8123")
     monkeypatch.setenv("MEDIA_MCP_ALLOWED_HOSTS", "media-mcp:*, other:8123")
     monkeypatch.setattr(server, "load_media_service", lambda: SimpleNamespace())
-    monkeypatch.setattr(server.mcp, "settings", server.mcp.settings.model_copy())
     monkeypatch.setattr(server.mcp, "run", lambda **kwargs: calls.append(kwargs))
 
     server.main()
 
-    assert calls == [{"transport": "streamable-http"}]
-    assert (server.mcp.settings.host, server.mcp.settings.port) == ("0.0.0.0", 8123)
-    security = server.mcp.settings.transport_security
-    assert security is not None and security.enable_dns_rebinding_protection
+    assert len(calls) == 1
+    options = calls[0]
+    assert (options["transport"], options["host"], options["port"]) == ("streamable-http", "0.0.0.0", 8123)
+    security = options["transport_security"]
+    assert isinstance(security, TransportSecuritySettings) and security.enable_dns_rebinding_protection
     assert security.allowed_hosts[:2] == ["media-mcp:*", "other:8123"]
 
 
-@pytest.mark.parametrize(("variable", "value"), [("MEDIA_MCP_TRANSPORT", "sse"), ("MEDIA_MCP_PORT", "abc")])
+@pytest.mark.parametrize(("variable", "value"), [("MEDIA_MCP_TRANSPORT", "sse"), ("MEDIA_MCP_PORT", "abc"), ("MEDIA_MCP_PORT", "8\u00b2")])
 def test_main_rejects_invalid_transport_settings(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], variable: str, value: str
 ) -> None:
     monkeypatch.setenv("MEDIA_MCP_TRANSPORT", "streamable-http")
     monkeypatch.setenv(variable, value)
     monkeypatch.setattr(server, "load_media_service", lambda: pytest.fail("Configuration should not load."))
-    monkeypatch.setattr(server.mcp, "settings", server.mcp.settings.model_copy())
     monkeypatch.setattr(server.mcp, "run", lambda **kwargs: pytest.fail("Server should not start."))
 
     with pytest.raises(SystemExit) as exc_info:
@@ -294,3 +302,53 @@ def test_main_rejects_invalid_transport_settings(
 
     assert exc_info.value.code == 1
     assert capsys.readouterr().err.startswith("Media MCP server failed to start: ")
+
+
+@pytest.mark.anyio
+async def test_session_cancelled_during_index_start_leaves_no_running_worker(
+    index_service: MediaFileService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started, release = threading.Event(), threading.Event()
+    coordinators: list[IndexCoordinator] = []
+    original_start = IndexCoordinator.start
+    def start(self: IndexCoordinator) -> None:
+        coordinators.append(self)
+        started.set()
+        assert release.wait(5)
+        original_start(self)
+    monkeypatch.setattr(IndexCoordinator, "start", start)
+
+    async def session() -> None:
+        async with server.index_lifespan(server.mcp):
+            await asyncio.sleep(10)
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(session)
+        assert await asyncio.to_thread(started.wait, 5)
+        group.cancel_scope.cancel()
+        release.set()
+
+    assert server.media_index is None
+    assert not coordinators[0].running
+    async with server.index_lifespan(server.mcp):
+        assert server._get_media_index().running
+
+
+@pytest.mark.anyio
+async def test_media_errors_reach_the_client_but_unexpected_errors_stay_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(message: str, error: type[Exception]):
+        def tool(*args, **kwargs):
+            raise error(message)
+        return tool
+    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=SimpleNamespace(
+        status=fail("Filesystem operation succeeded but indexing failed. Do not blindly retry.", IndexMutationError),
+        page=fail("/secret/host/path", RuntimeError),
+    )))
+
+    with pytest.raises(ToolError, match="Do not blindly retry"):
+        await server.mcp.call_tool("get_media_index_status", {"root_id": "family"})
+    with pytest.raises(ToolError) as hidden:
+        await server.mcp.call_tool("list_indexed_media_files", {"root_id": "family"})
+    assert "/secret/host/path" not in str(hidden.value)
+    with pytest.raises(IndexMutationError):
+        server.get_media_index_status("family")
