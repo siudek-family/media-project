@@ -10,7 +10,7 @@ import pytest
 
 @pytest.fixture
 def setup_script(tmp_path: Path) -> Path:
-    source = Path(__file__).resolve().parents[1] / ".devcontainer" / "trust_workspace.py"
+    source = Path(__file__).resolve().parents[1] / "trust_workspace.py"
     script = tmp_path / "another checkout" / ".devcontainer" / source.name
     script.parent.mkdir(parents=True)
     shutil.copyfile(source, script)

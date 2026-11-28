@@ -1,4 +1,4 @@
-# Media MCP server image. It is the only container that mounts the media library.
+# Media MCP server image (build context: media-mcp/). It is the only container that mounts the media library.
 # The server code is copied in at build time, so edits made from the dev container
 # take effect only after someone rebuilds this image.
 FROM python:3.14-slim

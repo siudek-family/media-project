@@ -19,8 +19,7 @@ services:
 
   media-mcp:
     build:
-      context: ..
-      dockerfile: .devcontainer/media-mcp/Dockerfile
+      context: ../media-mcp
     restart: unless-stopped
     environment:
       MEDIA_MCP_ALLOWED_HOSTS: "media-mcp:*"
