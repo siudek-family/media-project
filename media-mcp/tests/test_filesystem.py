@@ -6,12 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_server import filesystem
-from media_server.filesystem import (
-    InvalidMediaPath,
-    MediaConfigurationError,
-    MediaFileService,
-)
+from media_server import filesystem, paths
+from media_server.errors import InvalidMediaPath, MediaConfigurationError
+from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexDiagnostic
 
 
@@ -127,7 +124,7 @@ def test_reparse_points_are_rejected_on_windows_too(
         stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400, raising=False
     )
 
-    assert filesystem._is_link_or_reparse_point(Path("junction"))
+    assert paths.is_link_or_reparse_point(Path("junction"))
 
 
 def test_rejects_symlinked_file(
@@ -268,8 +265,8 @@ def test_index_reports_incomplete_paths_and_continues(
             return original_info(root_id, path)
         monkeypatch.setattr(service, "index_file_info", info)
     else:
-        original_check = filesystem._is_link_or_reparse_point
-        monkeypatch.setattr(filesystem, "_is_link_or_reparse_point", lambda path: path.name == "bad" or original_check(path))
+        original_check = paths.is_link_or_reparse_point
+        monkeypatch.setattr(paths, "is_link_or_reparse_point", lambda path: path.name == "bad" or original_check(path))
     observations = list(service.walk_index("family"))
     assert "good" in {item.relative_path for item in observations if isinstance(item, FileMetadata)}
     errors = [item for item in observations if isinstance(item, IndexDiagnostic)]
