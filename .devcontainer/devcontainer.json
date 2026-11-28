@@ -29,7 +29,7 @@
 	},
 
 	// Set the mounted directories' owner to vscode and apply the permissions required by SSH.
-	"postCreateCommand": "sudo chown -R vscode:vscode /home/vscode/.ssh /home/vscode/.copilot /home/vscode/.claude && chmod 700 /home/vscode/.ssh && find /home/vscode/.ssh -type f -exec chmod 600 {} + && python3 .devcontainer/trust_workspace.py",
+	"postCreateCommand": "sudo chown -R vscode:vscode /home/vscode/.ssh /home/vscode/.copilot /home/vscode/.claude && chmod 700 /home/vscode/.ssh && find /home/vscode/.ssh -type f -exec chmod 600 {} +",
 	"customizations": {
 		"vscode": {
 			"extensions": [
