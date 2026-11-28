@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from media_server.config import load_media_service, parse_media_configuration
-from media_server.filesystem import MediaConfigurationError
+from media_server.errors import MediaConfigurationError
 
 
 def _write_config(

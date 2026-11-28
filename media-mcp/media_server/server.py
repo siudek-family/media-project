@@ -17,7 +17,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
 
 from media_server.config import load_media_service
-from media_server.filesystem import MediaAccessError, MediaConfigurationError, MediaFileService
+from media_server.errors import MediaAccessError, MediaConfigurationError
+from media_server.filesystem import MediaFileService
 from media_server.index_coordinator import IndexCoordinator
 
 media_service: MediaFileService | None = None

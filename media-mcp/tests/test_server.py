@@ -10,8 +10,9 @@ import anyio
 import pytest
 
 from media_server import server
-from media_server.config import IndexConfiguration
-from media_server.filesystem import InvalidMediaPath, MediaConfigurationError, MediaFileService
+from media_server.index import IndexConfiguration
+from media_server.errors import InvalidMediaPath, MediaConfigurationError
+from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexDelta, IndexDiagnostic, IndexStorage, IndexStorageError, IndexView
 from media_server.index_coordinator import IndexCoordinator, IndexMutationError
 from mcp.server.mcpserver.exceptions import ToolError
