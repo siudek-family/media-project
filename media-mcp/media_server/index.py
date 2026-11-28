@@ -9,11 +9,18 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from media_server.filesystem import InvalidMediaPath, MediaConfigurationError, _reject_link_components
+from media_server.errors import InvalidMediaPath, MediaConfigurationError
+from media_server.paths import reject_link_components
 
 
 class IndexStorageError(Exception):
     """Persistent state cannot be safely opened or maintained."""
+
+
+@dataclass(frozen=True)
+class IndexConfiguration:
+    database_path: Path
+    reconcile_interval_seconds: float = 60
 
 
 @dataclass(frozen=True)
@@ -47,9 +54,9 @@ class IndexStorage:
         self._connection: sqlite3.Connection | None = None
         try:
             for suffix in ["", ".owner", ".owner-journal", "-journal", "-wal", "-shm"]:
-                _reject_link_components(Path(str(database) + suffix))
+                reject_link_components(Path(str(database) + suffix))
             database.parent.mkdir(parents=True, exist_ok=True)
-            _reject_link_components(database)
+            reject_link_components(database)
             # This independent SQLite transaction stays locked across main-database commits.
             self._owner = sqlite3.connect(str(database) + ".owner", timeout=timeout)
             self._owner.execute("BEGIN EXCLUSIVE")

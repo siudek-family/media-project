@@ -11,8 +11,9 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from media_server.config import IndexConfiguration
-from media_server.filesystem import MediaAccessError, MediaFileService
+from media_server.index import IndexConfiguration
+from media_server.errors import MediaAccessError
+from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexDelta, IndexDiagnostic, IndexStorage, IndexStorageError, IndexView
 
 logger = logging.getLogger(__name__)

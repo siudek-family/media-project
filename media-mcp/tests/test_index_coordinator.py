@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from media_server.config import IndexConfiguration
+from media_server.index import IndexConfiguration
 from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexDiagnostic, IndexStorage
 from media_server.index_coordinator import IndexCoordinator, IndexMutationError

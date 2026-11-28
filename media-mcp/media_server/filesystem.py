@@ -10,54 +10,10 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Generator, Iterator
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from media_server.config import IndexConfiguration
-    from media_server.index import FileMetadata, IndexDiagnostic
-
-
-class MediaAccessError(Exception):
-    """Base error for rejected or failed media operations."""
-
-
-class InvalidMediaPath(MediaAccessError):
-    """Raised when a path is outside the configured filesystem boundary."""
-
-
-class MediaConfigurationError(MediaAccessError):
-    """Raised when a media root has not been configured correctly."""
-
-
-def _is_link_or_reparse_point(path: Path) -> bool:
-    """Identify symbolic links and Windows reparse points."""
-    try:
-        file_stat = path.lstat()
-    except FileNotFoundError:
-        return False
-
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    attributes = getattr(file_stat, "st_file_attributes", 0)
-    return path.is_symlink() or bool(attributes & reparse_flag)
-
-
-def _reject_link_components(path: Path) -> None:
-    """Reject a path if any existing component is a link or reparse point."""
-    absolute_path = Path(os.path.abspath(path))
-    current = Path(absolute_path.anchor)
-    for component in absolute_path.parts[1:]:
-        current = current / component
-        if _is_link_or_reparse_point(current):
-            raise InvalidMediaPath(f"Links and reparse points are not allowed: {current}")
-
-
-def _is_within(path: Path, root: Path) -> bool:
-    """Return whether path is equal to or below root."""
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
+from media_server.errors import InvalidMediaPath, MediaAccessError, MediaConfigurationError
+from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic
+from media_server.paths import is_link_or_reparse_point, is_within, reject_link_components
 
 
 class MediaFileService:
@@ -110,7 +66,7 @@ class MediaFileService:
             raise MediaConfigurationError(
                 f"Configured media root '{root_id}' must be an absolute path."
             )
-        _reject_link_components(root)
+        reject_link_components(root)
         try:
             resolved_root = root.resolve(strict=True)
         except OSError as error:
@@ -150,9 +106,9 @@ class MediaFileService:
             raise InvalidMediaPath("A file path is required.")
 
         candidate = root / path
-        _reject_link_components(candidate)
+        reject_link_components(candidate)
         resolved_candidate = candidate.resolve(strict=False)
-        if not _is_within(resolved_candidate, root):
+        if not is_within(resolved_candidate, root):
             raise InvalidMediaPath("The requested path is outside its media root.")
         return root, resolved_candidate
 
@@ -162,11 +118,11 @@ class MediaFileService:
             raise MediaConfigurationError(
                 "CATALOG_ROOT must be an absolute path."
             )
-        _reject_link_components(self._catalog_root)
+        reject_link_components(self._catalog_root)
         catalog_root = self._catalog_root.resolve(strict=False)
         for root_id in self._media_roots:
             media_root = self._get_root(root_id)
-            if _is_within(catalog_root, media_root) or _is_within(
+            if is_within(catalog_root, media_root) or is_within(
                 media_root, catalog_root
             ):
                 raise MediaConfigurationError(
@@ -204,7 +160,7 @@ class MediaFileService:
         with os.scandir(folder) as entries:
             for entry in sorted(entries, key=lambda item: item.name.casefold()):
                 entry_path = Path(entry.path)
-                if _is_link_or_reparse_point(entry_path):
+                if is_link_or_reparse_point(entry_path):
                     raise InvalidMediaPath(
                         f"Links and reparse points are not allowed: {entry.name}"
                     )
@@ -243,7 +199,7 @@ class MediaFileService:
 
             for entry in sorted_entries:
                 entry_path = Path(entry.path)
-                if _is_link_or_reparse_point(entry_path):
+                if is_link_or_reparse_point(entry_path):
                     raise InvalidMediaPath(
                         f"Links and reparse points are not allowed: {entry_path}"
                     )
@@ -261,12 +217,10 @@ class MediaFileService:
             marker_stat = marker.lstat()
         except FileNotFoundError:
             return False
-        return stat.S_ISREG(marker_stat.st_mode) and not _is_link_or_reparse_point(marker)
+        return stat.S_ISREG(marker_stat.st_mode) and not is_link_or_reparse_point(marker)
 
     def index_file_info(self, root_id: str, relative_path: str) -> FileMetadata | None:
         """Read live metadata only when every ancestor is eligible."""
-        from media_server.index import FileMetadata
-
         root, path = self._resolve_media_path(root_id, relative_path)
         directory = path.parent
         while True:
@@ -279,8 +233,6 @@ class MediaFileService:
 
     def walk_index(self, root_id: str) -> Generator[FileMetadata | IndexDiagnostic | None, None, None]:
         """Yield metadata, incomplete observations, and cooperative directory boundaries."""
-        from media_server.index import IndexDiagnostic
-
         try:
             root = self._get_root(root_id)
         except (OSError, MediaAccessError) as error:
@@ -301,7 +253,7 @@ class MediaFileService:
                         path = Path(entry.path)
                         relative_path = path.relative_to(root).as_posix()
                         try:
-                            _reject_link_components(path)
+                            reject_link_components(path)
                             entry_stat = path.lstat()
                             if stat.S_ISDIR(entry_stat.st_mode):
                                 pending.append(path)
@@ -323,9 +275,9 @@ class MediaFileService:
         root = self._get_root(root_id)
         catalog_root = self._get_catalog_root()
         root_catalog = catalog_root / root_id
-        _reject_link_components(root_catalog)
+        reject_link_components(root_catalog)
         root_catalog.mkdir(parents=True, exist_ok=True)
-        _reject_link_components(root_catalog)
+        reject_link_components(root_catalog)
 
         created = 0
         skipped = 0
@@ -334,9 +286,9 @@ class MediaFileService:
             catalog_path = root_catalog / relative_path.parent / (
                 relative_path.name + ".json"
             )
-            _reject_link_components(catalog_path)
+            reject_link_components(catalog_path)
             catalog_path.parent.mkdir(parents=True, exist_ok=True)
-            _reject_link_components(catalog_path)
+            reject_link_components(catalog_path)
 
             if catalog_path.exists():
                 if not catalog_path.is_file():
@@ -376,8 +328,8 @@ class MediaFileService:
         if destination.exists():
             raise InvalidMediaPath("The destination already exists; no overwrite.")
 
-        _reject_link_components(source)
-        _reject_link_components(destination)
+        reject_link_components(source)
+        reject_link_components(destination)
         if os.name == "nt":
             os.rename(source, destination)
         else:

@@ -5,15 +5,12 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from media_server.filesystem import InvalidMediaPath, MediaConfigurationError, MediaFileService, _is_within, _reject_link_components
+from media_server.errors import InvalidMediaPath, MediaConfigurationError
+from media_server.filesystem import MediaFileService
+from media_server.index import IndexConfiguration
+from media_server.paths import is_within, reject_link_components
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
-
-
-@dataclass(frozen=True)
-class IndexConfiguration:
-    database_path: Path
-    reconcile_interval_seconds: float = 60
 
 
 @dataclass(frozen=True)
@@ -97,14 +94,14 @@ def validate_index_location(config: MediaConfiguration) -> None:
     """Validate dedicated state without creating any configured directories."""
     database = config.index.database_path
     try:
-        _reject_link_components(database)
+        reject_link_components(database)
         resolved = database.resolve(strict=False)
         for directory in [*config.media_roots.values(), config.catalog_root]:
             directory = directory.resolve(strict=False)
-            if _is_within(resolved.parent, directory) or _is_within(directory, resolved.parent):
+            if is_within(resolved.parent, directory) or is_within(directory, resolved.parent):
                 raise MediaConfigurationError("Index state directory must be separate from media roots and catalog.")
         for candidate in [database, *[Path(str(database) + suffix) for suffix in [".owner", ".owner-journal", "-journal", "-wal", "-shm"]]]:
-            _reject_link_components(candidate)
+            reject_link_components(candidate)
             if candidate.exists() and not candidate.is_file():
                 raise MediaConfigurationError("Index database and sidecar destinations must be regular files.")
         for parent in database.parents:
