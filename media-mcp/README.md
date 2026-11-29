@@ -18,7 +18,7 @@ It does not read arbitrary file contents, delete or copy files, follow symbolic 
 
 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
    make its `uv` command available to VS Code. Check it with `uv --version`.
-   `uv` uses a compatible Python 3.10+ interpreter, downloading one if needed.
+   `uv` uses a compatible Python 3.15+ interpreter, downloading one if needed.
 2. Edit `media_server/config.json`, adding only trusted, absolute media
    directories and an existing catalog directory, for example:
 
