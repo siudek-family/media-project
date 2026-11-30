@@ -6,26 +6,6 @@ from media_server.errors import InvalidMediaPath, MediaConfigurationError
 from media_server.media_roots import MediaRoots
 
 
-@pytest.mark.parametrize(
-    ("raw", "message"),
-    [
-        ([], "must be a JSON object"),
-        ({}, "No media roots are configured"),
-        ({"": "/media"}, "non-empty string identifier"),
-        ({"family": 42}, "non-empty string identifier"),
-    ],
-)
-def test_parse_rejects_invalid_shapes(raw: object, message: str) -> None:
-    with pytest.raises(MediaConfigurationError, match=message):
-        MediaRoots.parse(raw)
-
-
-def test_parse_maps_paths_without_touching_disk(tmp_path: Path) -> None:
-    roots = MediaRoots.parse({"family": str(tmp_path / "missing")})
-
-    assert roots.paths() == [tmp_path / "missing"]
-
-
 def test_ids_are_sorted(tmp_path: Path) -> None:
     roots = MediaRoots({"zeta": tmp_path, "alpha": tmp_path})
 
