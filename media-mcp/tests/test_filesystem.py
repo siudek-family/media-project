@@ -10,6 +10,7 @@ from media_server import filesystem, paths
 from media_server.errors import InvalidMediaPath, MediaConfigurationError
 from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexDiagnostic
+from media_server.media_roots import MediaRoots
 
 
 @pytest.fixture
@@ -17,11 +18,11 @@ def service(tmp_path: Path) -> MediaFileService:
     media_root = tmp_path / "media"
     media_root.mkdir()
     catalog_root = tmp_path / "catalog"
-    return MediaFileService({"family": media_root}, catalog_root)
+    return MediaFileService(MediaRoots({"family": media_root}), catalog_root)
 
 
 def test_no_roots_fails_closed(tmp_path: Path) -> None:
-    service = MediaFileService({}, tmp_path / "catalog")
+    service = MediaFileService(MediaRoots({}), tmp_path / "catalog")
     with pytest.raises(MediaConfigurationError, match="No media roots"):
         service.list_media_files("family")
 
@@ -105,7 +106,7 @@ def test_inventory_does_not_overwrite_existing_record(
 def test_catalog_cannot_overlap_media_root(tmp_path: Path) -> None:
     media_root = tmp_path / "media"
     media_root.mkdir()
-    service = MediaFileService({"family": media_root}, media_root / "catalog")
+    service = MediaFileService(MediaRoots({"family": media_root}), media_root / "catalog")
 
     with pytest.raises(MediaConfigurationError, match="separate"):
         service.create_inventory("family")

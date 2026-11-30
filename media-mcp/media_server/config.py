@@ -9,6 +9,7 @@ from media_server.errors import InvalidMediaPath, MediaConfigurationError
 from media_server.filesystem import MediaFileService
 from media_server.index import IndexConfiguration
 from media_server.paths import is_within, reject_link_components
+from media_server.media_roots import MediaRoots
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
 
@@ -17,7 +18,7 @@ CONFIG_PATH: Path = Path(__file__).with_name("config.json")
 class MediaConfiguration:
     """Typed media paths, independent of filesystem availability."""
 
-    media_roots: dict[str, Path]
+    media_roots: MediaRoots
     catalog_root: Path
     index: IndexConfiguration
 
@@ -31,24 +32,7 @@ def parse_media_configuration(data: object, config_path: Path = CONFIG_PATH) -> 
             "Configuration must contain exactly 'media_roots' and 'catalog_root', with optional 'index'."
         )
 
-    raw_roots = data["media_roots"]
-    if not isinstance(raw_roots, dict):
-        raise MediaConfigurationError("'media_roots' must be a JSON object.")
-    if not raw_roots:
-        raise MediaConfigurationError("No media roots are configured.")
-
-    media_roots: dict[str, Path] = {}
-    for root_id, root_path in raw_roots.items():
-        if (
-            not isinstance(root_id, str)
-            or not root_id
-            or not isinstance(root_path, str)
-        ):
-            raise MediaConfigurationError(
-                "Each media root must have a non-empty string identifier "
-                "and a string path."
-            )
-        media_roots[root_id] = Path(root_path)
+    media_roots = MediaRoots.parse(data["media_roots"])
 
     catalog_path = data["catalog_root"]
     if not isinstance(catalog_path, str):
@@ -96,7 +80,7 @@ def validate_index_location(config: MediaConfiguration) -> None:
     try:
         reject_link_components(database)
         resolved = database.resolve(strict=False)
-        for directory in [*config.media_roots.values(), config.catalog_root]:
+        for directory in [*config.media_roots.paths(), config.catalog_root]:
             directory = directory.resolve(strict=False)
             if is_within(resolved.parent, directory) or is_within(directory, resolved.parent):
                 raise MediaConfigurationError("Index state directory must be separate from media roots and catalog.")

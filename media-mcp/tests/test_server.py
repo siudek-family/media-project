@@ -13,6 +13,7 @@ from media_server import server
 from media_server.index import IndexConfiguration
 from media_server.errors import InvalidMediaPath, MediaConfigurationError
 from media_server.filesystem import MediaFileService
+from media_server.media_roots import MediaRoots
 from media_server.index import FileMetadata, IndexDelta, IndexDiagnostic, IndexStorage, IndexStorageError, IndexView
 from media_server.index_coordinator import IndexCoordinator, IndexMutationError
 from mcp.server.mcpserver.exceptions import ToolError
@@ -29,7 +30,7 @@ def index_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MediaFileS
     root, catalog = tmp_path / "media", tmp_path / "catalog"
     root.mkdir()
     catalog.mkdir()
-    service = MediaFileService({"family": root}, catalog)
+    service = MediaFileService(MediaRoots({"family": root}), catalog)
     service.index_configuration = IndexConfiguration(tmp_path / "state" / "db")
     monkeypatch.setattr(server, "media_service", service)
     monkeypatch.setattr(server, "media_index", None)
