@@ -13,6 +13,10 @@ from media_server.media_roots import MediaRoots
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
 
+type JsonValue = (
+    dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
+)
+
 
 @dataclass(frozen=True)
 class MediaConfiguration:
@@ -21,6 +25,24 @@ class MediaConfiguration:
     media_roots: MediaRoots
     catalog_root: Path
     index: IndexConfiguration
+
+
+def _parse_media_roots(raw: JsonValue) -> MediaRoots:
+    """Map the 'media_roots' JSON value to the domain type without touching the disk."""
+    if not isinstance(raw, dict):
+        raise MediaConfigurationError("'media_roots' must be a JSON object.")
+    if not raw:
+        raise MediaConfigurationError("No media roots are configured.")
+
+    roots: dict[str, Path] = {}
+    for root_id, root_path in raw.items():
+        if not root_id or not isinstance(root_path, str):
+            raise MediaConfigurationError(
+                "Each media root must have a non-empty string identifier "
+                "and a string path."
+            )
+        roots[root_id] = Path(root_path)
+    return MediaRoots(roots)
 
 
 def parse_media_configuration(data: object, config_path: Path = CONFIG_PATH) -> MediaConfiguration:
@@ -32,7 +54,7 @@ def parse_media_configuration(data: object, config_path: Path = CONFIG_PATH) -> 
             "Configuration must contain exactly 'media_roots' and 'catalog_root', with optional 'index'."
         )
 
-    media_roots = MediaRoots.parse(data["media_roots"])
+    media_roots = _parse_media_roots(data["media_roots"])
 
     catalog_path = data["catalog_root"]
     if not isinstance(catalog_path, str):

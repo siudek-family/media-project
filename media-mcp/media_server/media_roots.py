@@ -28,28 +28,6 @@ class MediaRoots:
     def __repr__(self) -> str:
         return f"MediaRoots(ids={self.ids()!r})"
 
-    @classmethod
-    def parse(cls, raw: object) -> MediaRoots:
-        """Validate the configuration value's shape without touching the disk."""
-        if not isinstance(raw, dict):
-            raise MediaConfigurationError("'media_roots' must be a JSON object.")
-        if not raw:
-            raise MediaConfigurationError("No media roots are configured.")
-
-        roots: dict[str, Path] = {}
-        for root_id, root_path in raw.items():
-            if (
-                not isinstance(root_id, str)
-                or not root_id
-                or not isinstance(root_path, str)
-            ):
-                raise MediaConfigurationError(
-                    "Each media root must have a non-empty string identifier "
-                    "and a string path."
-                )
-            roots[root_id] = Path(root_path)
-        return cls(roots)
-
     def ids(self) -> list[str]:
         """Return configured root identifiers in sorted order."""
         return sorted(self._roots)
