@@ -8,6 +8,7 @@ import pytest
 
 from media_server.index import IndexConfiguration
 from media_server.filesystem import MediaFileService
+from media_server.media_roots import MediaRoots
 from media_server.index import FileMetadata, IndexDiagnostic, IndexStorage
 from media_server.index_coordinator import IndexCoordinator, IndexMutationError
 
@@ -27,7 +28,7 @@ def make_coordinator(tmp_path: Path, roots: dict[str, Path] | None = None, inter
         roots = {"family": root}
     catalog = tmp_path / "catalog"
     catalog.mkdir(exist_ok=True)
-    service = MediaFileService(roots, catalog)
+    service = MediaFileService(MediaRoots(roots), catalog)
     return IndexCoordinator(service, IndexConfiguration(tmp_path / "state" / "db", interval), batch)
 
 

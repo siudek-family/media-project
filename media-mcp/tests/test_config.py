@@ -45,7 +45,8 @@ def test_parses_paths_without_requiring_existing_directories(tmp_path: Path) -> 
         }
     )
 
-    assert config.media_roots == {"family": media_root}
+    assert config.media_roots.paths() == [media_root]
+    assert config.media_roots.ids() == ["family"]
     assert config.catalog_root == catalog_root
 
 
