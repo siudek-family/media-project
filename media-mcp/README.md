@@ -6,11 +6,13 @@ This folder (`media-mcp/`) holds the media MCP server: the `media_server` packag
 
 The current server provides tools to:
 
-- list configured root identifiers, file metadata, and individual file details;
+- list configured root identifiers and read details of individual files;
 - calculate SHA-256 checksums;
 - create per-file JSON inventory records in a separate catalog directory;
 - rename files and move them between existing directories in the same root;
-- inspect automatic in-memory index status and recursive, paginated metadata.
+- inspect automatic in-memory index status and collection statistics (file counts and bytes per media kind and extension).
+
+The server does not enumerate files: libraries are too large for listings to be useful to MCP clients, and users browse media files directly. Tools that work on one file take a relative path the client already knows.
 
 It does not read arbitrary file contents, delete or copy files, follow symbolic links/reparse points, create destination directories for move operations, or overwrite files. Directories containing `no_media.json` are excluded from inventory generation. Existing catalog records are preserved and reported as skipped. Rename and move tools execute immediately after validation; they do not have a separate confirmation step.
 
@@ -65,7 +67,7 @@ Any other key in `index` is rejected at startup. Old `.media-index/` directories
 
 #### Startup and discovery
 
-Discovery starts automatically for every root, outside MCP request handling. Until the first pass of a root succeeds in the current process, its status is `scanning` and `verified: false`, with the count of records found so far. Records become visible in batches as they are discovered. For large libraries, wait for `verified: true` before treating a listing as complete.
+Discovery starts automatically for every root, outside MCP request handling. Until the first pass of a root succeeds in the current process, its status is `scanning` and `verified: false`, with the count of records found so far. Records become visible in batches as they are discovered. For large libraries, wait for `verified: true` before treating statistics as complete.
 
 Eligible regular files include extensionless and arbitrary-extension files. No background checksums, content reads, or JSON inventory writes occur. `no_media.json` excludes its directory and descendants; links/reparse points are never followed.
 
@@ -102,35 +104,47 @@ If the filesystem changes but the destination cannot be indexed, the tool raises
 
 `verified` is true only after a successful latest full observation in this process, never a real-time guarantee. Restart resets everything: the index is empty, `verified` is false and the last reconciliation time is `null` until the first pass succeeds. Mutation errors remain visible until a successful reconciliation clears them; `notifications_unavailable` remains while notifications are inactive.
 
-`list_indexed_media_files(root_id, offset=0, limit=100)` returns the same status fields plus `records`, `offset`, `limit`, and `total_count`. Each record contains `filename`, POSIX-form `relative_path`, `size_bytes`, and UTC `modified_at`. For example, a ready one-record page looks like:
+`get_media_stats(root_id)` summarizes one root from the in-memory index. It returns the same status fields plus `total` and `media` (file count and bytes; `media` covers every kind except `other`), `by_kind` (always `image`, `video`, `audio` and `other`), `by_extension` and `other_extensions`. For example, a ready root with two photos, one video and one sidecar looks like:
 
 ```json
 {
   "root_id": "family",
-  "record_count": 1,
-  "revision": 1,
+  "record_count": 4,
+  "revision": 4,
   "state": "ready",
   "verified": true,
   "live_notifications": true,
   "last_successful_reconciliation_at": "2026-01-01T00:00:00+00:00",
   "errors": [],
-  "offset": 0,
-  "limit": 100,
-  "total_count": 1,
-  "records": [
-    {
-      "filename": "photo.jpg",
-      "relative_path": "album/photo.jpg",
-      "size_bytes": 1234,
-      "modified_at": "2026-01-01T00:00:00+00:00"
-    }
-  ]
+  "total": {"files": 4, "bytes": 135},
+  "media": {"files": 3, "bytes": 130},
+  "by_kind": {
+    "image": {"files": 2, "bytes": 30},
+    "video": {"files": 1, "bytes": 100},
+    "audio": {"files": 0, "bytes": 0},
+    "other": {"files": 1, "bytes": 5}
+  },
+  "by_extension": [
+    {"extension": ".jpg", "kind": "image", "files": 2, "bytes": 30},
+    {"extension": ".json", "kind": "other", "files": 1, "bytes": 5},
+    {"extension": ".mp4", "kind": "video", "files": 1, "bytes": 100}
+  ],
+  "other_extensions": {"extensions": 0, "files": 0, "bytes": 0}
 }
 ```
 
-Pages are recursive and ordered by relative path. Offset must be a non-negative integer; limit must be an integer from 1 through 1000 (booleans and coerced strings/floats are rejected). Unknown roots fail explicitly. An offset at or beyond the count returns an empty page. Queries copy one coherent in-memory view without traversing media. Different requests can have different revisions: restart pagination if the revision changes; there is no frozen multi-request snapshot.
+The media kind comes from the lowercased last extension of the filename, using a fixed table:
 
-Existing filesystem tools still validate live paths, rather than trusting cached records. `list_media_files` remains a single-directory listing; explicit checksums and JSON inventory creation are unchanged, and existing catalog JSON is not synchronized after mutations. Index exclusions do not prohibit rename or move operations within marked directories.
+| Kind | Extensions |
+| --- | --- |
+| `image` | `.jpg .jpeg .png .gif .bmp .tif .tiff .webp .heic .heif .avif .dng .cr2 .cr3 .nef .arw .orf .rw2 .raf .srw .pef` |
+| `video` | `.mp4 .m4v .mov .avi .mkv .wmv .mpg .mpeg .mts .m2ts .3gp .webm .flv .vob` |
+| `audio` | `.mp3 .m4a .aac .wav .flac .ogg .opus .wma .aiff .aif .amr` |
+| `other` | everything else, including files without an extension such as `README` or `.DS_Store` (reported under the empty extension `""`) |
+
+Classification only affects statistics; every eligible file is still indexed. `by_extension` lists at most 50 extensions, ordered by descending file count and then by extension; any further extensions are summed in `other_extensions` with their count. Statistics are computed from in-memory totals without traversing media. Until `verified` is true they cover only the records found so far. Unknown roots fail explicitly.
+
+Existing filesystem tools still validate live paths, rather than trusting cached records. Explicit checksums and JSON inventory creation are unchanged, and existing catalog JSON is not synchronized after mutations. Index exclusions do not prohibit rename or move operations within marked directories.
 
 The background worker exists only during the server lifespan. Shutdown cancels further passes, stops change notifications, rejects pending updates, and joins the notification observer and the worker off the event loop. Cancellation does not mark a pass complete. A blocked operating-system filesystem call must return before cooperative shutdown can finish. Operational logs go to stderr; stdout remains exclusively MCP protocol traffic.
 

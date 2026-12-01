@@ -41,7 +41,7 @@ def without_notifications(coordinator: IndexCoordinator, monkeypatch: pytest.Mon
 
 
 def paths(coordinator: IndexCoordinator, root: str = "family") -> list[str]:
-    return [item["relative_path"] for item in coordinator.view.page(root, limit=1000)["records"]]
+    return coordinator.view.paths(root)
 
 
 def ready(coordinator: IndexCoordinator, root: str = "family") -> bool:
@@ -103,7 +103,7 @@ def test_external_changes_and_markers_converge_by_reconciliation(tmp_path: Path,
         (root / "created").write_bytes(b"x")
         reconcile(coordinator)
         assert paths(coordinator) == ["a", "created", "renamed/file"]
-        assert coordinator.view.page("family")["records"][0]["size_bytes"] == 8
+        assert getattr(coordinator.view.record("family", "a"), "size_bytes", None) == 8
         (root / "a").rename(root / "renamed" / "moved")
         (root / "created").rename(root / "new_name")
         reconcile(coordinator)
@@ -330,7 +330,7 @@ def test_notifications_reflect_file_changes_without_reconciliation(tmp_path: Pat
         wait_for(lambda: paths(coordinator) == ["created", "existing"])
         revision = coordinator.view.status("family")["revision"]
         (root / "existing").write_bytes(b"modified")
-        wait_for(lambda: coordinator.view.page("family")["records"][1]["size_bytes"] == 8)
+        wait_for(lambda: getattr(coordinator.view.record("family", "existing"), "size_bytes", None) == 8)
         assert coordinator.view.status("family")["revision"] > revision
         (root / "created").rename(root / "renamed")
         wait_for(lambda: paths(coordinator) == ["existing", "renamed"])

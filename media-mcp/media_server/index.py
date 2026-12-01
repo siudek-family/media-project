@@ -8,6 +8,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Literal
 
 from media_server.errors import MediaConfigurationError
+from media_server.media_kinds import MEDIA_KINDS, extension_of, kind_of
+
+EXTENSION_LIMIT = 50
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,12 @@ IndexState = Literal["scanning", "ready", "degraded", "error"]
 
 
 @dataclass
+class ExtensionTotals:
+    files: int = 0
+    bytes: int = 0
+
+
+@dataclass
 class RootView:
     records: dict[str, FileMetadata] = field(default_factory=dict)
     keys: list[str] = field(default_factory=list)
@@ -45,6 +54,7 @@ class RootView:
     errors: tuple[IndexDiagnostic, ...] = ()
     notifications: bool = False
     notification_error: IndexDiagnostic | None = None
+    extensions: dict[str, ExtensionTotals] = field(default_factory=dict)
 
 
 def _prefix_bounds(keys: list[str], prefix: str) -> tuple[int, int]:
@@ -53,6 +63,36 @@ def _prefix_bounds(keys: list[str], prefix: str) -> tuple[int, int]:
         return 0, len(keys)
     # '0' immediately follows '/' in code-point order, so this range holds exactly the "prefix/..." keys.
     return bisect.bisect_left(keys, prefix + "/"), bisect.bisect_left(keys, prefix + "0")
+
+
+def _account(root: RootView, record: FileMetadata, sign: Literal[1, -1]) -> None:
+    """Add (sign 1) or subtract (sign -1) one record's contribution to its extension totals."""
+    extension = extension_of(record.filename)
+    totals = root.extensions.setdefault(extension, ExtensionTotals())
+    totals.files += sign
+    totals.bytes += sign * record.size_bytes
+    if totals.files == 0:
+        del root.extensions[extension]
+
+
+def _summarize(extensions: list[tuple[str, int, int]]) -> dict[str, object]:
+    """Statistics from (extension, files, bytes) totals; the per-extension list is capped at EXTENSION_LIMIT entries."""
+    by_kind = {kind: {"files": 0, "bytes": 0} for kind in MEDIA_KINDS}
+    for extension, files, size in extensions:
+        kind = by_kind[kind_of(extension)]
+        kind["files"] += files
+        kind["bytes"] += size
+    ordered = sorted(extensions, key=lambda item: (-item[1], item[0]))
+    rest = ordered[EXTENSION_LIMIT:]
+    return {
+        "total": {"files": sum(item[1] for item in extensions), "bytes": sum(item[2] for item in extensions)},
+        "media": {"files": sum(by_kind[kind]["files"] for kind in MEDIA_KINDS if kind != "other"),
+                  "bytes": sum(by_kind[kind]["bytes"] for kind in MEDIA_KINDS if kind != "other")},
+        "by_kind": by_kind,
+        "by_extension": [{"extension": extension, "kind": kind_of(extension), "files": files, "bytes": size}
+                         for extension, files, size in ordered[:EXTENSION_LIMIT]],
+        "other_extensions": {"extensions": len(rest), "files": sum(item[1] for item in rest), "bytes": sum(item[2] for item in rest)},
+    }
 
 
 class IndexView:
@@ -73,14 +113,18 @@ class IndexView:
             changed = False
             for path in removed:
                 if path in root.records:
-                    del root.records[path]
+                    _account(root, root.records.pop(path), -1)
                     root.keys.pop(bisect.bisect_left(root.keys, path))
                     changed = True
             for record in records:
                 path = record.relative_path
-                if root.records.get(path) != record:
-                    if path not in root.records:
+                old = root.records.get(path)
+                if old != record:
+                    if old is None:
                         bisect.insort(root.keys, path)
+                    else:
+                        _account(root, old, -1)
+                    _account(root, record, 1)
                     root.records[path] = record
                     changed = True
             if changed:
@@ -92,6 +136,11 @@ class IndexView:
             keys = self._root(root_id).keys
             start, end = _prefix_bounds(keys, prefix)
             return keys[start:end]
+
+    def record(self, root_id: str, path: str) -> FileMetadata | None:
+        """Indexed record at a relative path, or None; internal accessor, not exposed as a tool."""
+        with self._lock:
+            return self._root(root_id).records.get(path)
 
     def has_descendants(self, root_id: str, prefix: str) -> bool:
         with self._lock:
@@ -133,14 +182,10 @@ class IndexView:
         with self._lock:
             return self._status(root_id, self._root(root_id))
 
-    def page(self, root_id: str, offset: int = 0, limit: int = 100) -> dict[str, object]:
-        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-            raise MediaConfigurationError("Index offset must be a non-negative integer.")
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
-            raise MediaConfigurationError("Index limit must be an integer from 1 through 1000.")
+    def stats(self, root_id: str) -> dict[str, object]:
+        """Status fields plus collection statistics; the lock is held only to copy per-extension totals."""
         with self._lock:
             root = self._root(root_id)
-            return {
-                **self._status(root_id, root), "offset": offset, "limit": limit, "total_count": len(root.records),
-                "records": [asdict(root.records[path]) for path in root.keys[offset:offset + limit]],
-            }
+            status = self._status(root_id, root)
+            extensions = [(extension, totals.files, totals.bytes) for extension, totals in root.extensions.items()]
+        return {**status, **_summarize(extensions)}

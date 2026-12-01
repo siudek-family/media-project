@@ -44,7 +44,7 @@ async def happy(pkg: Path, sb: Path) -> None:
         async with ClientSession(read, write) as session:
             await session.initialize()
             await call(session, "list_configured_roots")
-            await call(session, "list_media_files", root_id="alpha")
+            await call(session, "get_media_stats", root_id="alpha")
             await call(session, "get_file_info", root_id="alpha", relative_path="photo.jpg")
             await call(session, "compute_checksum", root_id="alpha", relative_path="photo.jpg")
             await call(session, "create_inventory", root_id="alpha")
@@ -56,24 +56,25 @@ async def happy(pkg: Path, sb: Path) -> None:
                     break
                 await asyncio.sleep(0.1)
             await call(session, "get_media_index_status", root_id="alpha")
-            await call(session, "list_indexed_media_files", root_id="alpha")
-            await call(session, "list_indexed_media_files", root_id="zeta")
+            await call(session, "get_media_stats", root_id="alpha")
+            await call(session, "get_media_stats", root_id="zeta")
             # live notification: an external file must appear without a reconciliation pass
             (sb / "media/alpha/sub/live.jpg").write_bytes(b"live")
             for _ in range(50):
-                page = json.loads((await session.call_tool("list_indexed_media_files", {"root_id": "alpha"})).content[0].text)
-                if "sub/live.jpg" in [r["relative_path"] for r in page.get("records", [])]:
+                stats = json.loads((await session.call_tool("get_media_stats", {"root_id": "alpha"})).content[0].text)
+                if stats.get("by_kind", {}).get("image", {}).get("files") == 2:
                     break
                 await asyncio.sleep(0.1)
-            await call(session, "list_indexed_media_files", root_id="alpha")
+            await call(session, "get_media_stats", root_id="alpha")
             # probes
-            await call(session, "list_media_files", root_id="nope")
+            await call(session, "get_media_stats", root_id="nope")
             await call(session, "get_file_info", root_id="alpha", relative_path="../zeta/clip.mp4")
             await call(session, "move_media_file", root_id="alpha", source_path="sub/renamed.jpg", destination_path="/etc/x.jpg")
             # remove a root directory while the server runs
             (sb / "media/zeta/clip.mp4").unlink()
             (sb / "media/zeta").rmdir()
-            await call(session, "list_media_files", root_id="zeta")
+            await call(session, "get_media_stats", root_id="zeta")
+            await call(session, "get_file_info", root_id="zeta", relative_path="clip.mp4")
             await call(session, "list_configured_roots")
 
 

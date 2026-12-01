@@ -115,29 +115,6 @@ class MediaFileService:
             ).isoformat(),
         }
 
-    def list_media_files(
-        self, root_id: str, directory: str = "."
-    ) -> list[dict[str, Any]]:
-        """List regular files in one directory, without following links."""
-        root, folder = self._resolve_media_path(
-            root_id, directory, allow_root=True
-        )
-        if not folder.is_dir():
-            raise InvalidMediaPath("The requested path is not a directory.")
-
-        records: list[dict[str, Any]] = []
-        with os.scandir(folder) as entries:
-            for entry in sorted(entries, key=lambda item: item.name.casefold()):
-                entry_path = Path(entry.path)
-                if is_link_or_reparse_point(entry_path):
-                    raise InvalidMediaPath(
-                        f"Links and reparse points are not allowed: {entry.name}"
-                    )
-                if entry.is_file(follow_symlinks=False):
-                    relative_path = entry_path.relative_to(root)
-                    records.append(self._file_record(entry_path, relative_path))
-        return records
-
     def get_file_info(self, root_id: str, relative_path: str) -> dict[str, Any]:
         """Read metadata for a single regular file."""
         root, file_path = self._resolve_media_path(root_id, relative_path)

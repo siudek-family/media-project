@@ -24,19 +24,18 @@ def service(tmp_path: Path) -> MediaFileService:
 def test_no_roots_fails_closed(tmp_path: Path) -> None:
     service = MediaFileService(Libraries({}), tmp_path / "catalog")
     with pytest.raises(MediaConfigurationError, match="No media roots"):
-        service.list_media_files("family")
+        service.get_file_info("family", "photo.jpg")
 
 
-def test_list_and_read_file_metadata(
+def test_read_file_metadata(
     service: MediaFileService, tmp_path: Path
 ) -> None:
     media_file = tmp_path / "media" / "photo.jpg"
     media_file.write_bytes(b"image-data")
 
-    files = service.list_media_files("family")
     info = service.get_file_info("family", "photo.jpg")
 
-    assert [item["filename"] for item in files] == ["photo.jpg"]
+    assert info["filename"] == "photo.jpg"
     assert info["relative_path"] == "photo.jpg"
     assert info["size_bytes"] == len(b"image-data")
     assert "modified_at" in info
