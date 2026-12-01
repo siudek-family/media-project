@@ -43,6 +43,14 @@ The dev container (`../.devcontainer/`) runs as two Docker Compose services so t
 
 The server code is copied into the `media-mcp` image when it is built, so code changes made in `dev` take effect only after you rebuild that container. Review changes to `media_server/` before rebuilding. The index is held in memory only and needs no volume; it is rebuilt each time the container starts.
 
+To rebuild the `media-mcp` container, run this on the host (the `dev` container has no Docker access) from the repository root:
+
+```bash
+docker compose -f .devcontainer/docker-compose.yml up -d --build media-mcp
+```
+
+This rebuilds the image from `media-mcp/Dockerfile` and replaces only the running `media-mcp` container; `dev` keeps running. Add `--no-cache` to `docker compose -f .devcontainer/docker-compose.yml build media-mcp` first if you need a clean build. **Dev Containers: Rebuild Container** in VS Code also works but rebuilds both containers. After a rebuild, reconnect `media_files` in Claude Code with `/mcp` if the connection dropped.
+
 Outside the container, `uv run --locked media-mcp` still serves over stdio. `MEDIA_MCP_TRANSPORT` (`stdio` or `streamable-http`), `MEDIA_MCP_HOST`, `MEDIA_MCP_PORT` and `MEDIA_MCP_ALLOWED_HOSTS` (comma-separated `Host` header patterns such as `media-mcp:*`, in addition to localhost) configure the HTTP transport.
 
 The environment is checked on every start; synchronized packages are reused without requesting upgrades. Installation may require internet access and makes the first start slower. `uv` writes setup output to stderr so stdout remains reserved for MCP messages. If setup fails or the lockfile is out of date, `uv` reports the error and does not start the server. Only runtime dependencies are installed; test dependencies remain a separate development step. The server uses the MCP Python SDK 2.x (`MCPServer`) and is restricted to `mcp>=2.3,<3`. It reports the `media-mcp` package version from `pyproject.toml` as its MCP `serverInfo.version`. The index is started once per process and shared by every client session, and synchronous tools run on SDK worker threads, so a long checksum does not block other clients. Media errors (invalid paths, indexing failures) reach the client as tool errors with their message; other failures are reported without details.

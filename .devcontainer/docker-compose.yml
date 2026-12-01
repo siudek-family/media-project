@@ -25,7 +25,6 @@ services:
       MEDIA_MCP_ALLOWED_HOSTS: "media-mcp:*"
     volumes:
       - /mnt/x/OneDrive/Osobiste/Media:/mnt/media
-      - media-index:/app/media_server/.media-index
 
 volumes:
   ssh:
@@ -34,5 +33,3 @@ volumes:
     name: media_project-copilot
   claude:
     name: media_project-claude
-  media-index:
-    name: media_project-media-index
