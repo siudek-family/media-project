@@ -24,5 +24,5 @@ Run the same against `old/pkg` and diff (normalize timestamps and the `new`/`old
 Gotchas:
 - `drive.py` launches with `python -c` and `cwd=<pkg>` so the sandbox copy shadows the editable install. Check the `[server module]` stderr line.
 - The `media-files` MCP server attached to Claude Code runs the built container image, not the working tree, so it can't verify uncommitted changes.
-- Set `index.database_path` and a short `reconcile_interval_seconds` in the sandbox config. Otherwise index state lands beside `config.json`.
+- The index is memory-only, so nothing is written beside `config.json`. `happy` uses a one-hour `reconcile_interval_seconds`, so the `sub/live.jpg` probe passes only through live change notifications. Against a pre-in-memory baseline, `index.database_path` (the `unknown-index-key` case) is still accepted and `live_notifications` is missing, so expect those diffs.
 - Some files use CRLF (`filesystem.py`, `tests/test_filesystem.py`). Edit them byte-safely.

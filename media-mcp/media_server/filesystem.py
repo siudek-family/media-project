@@ -14,37 +14,37 @@ from typing import Any, Generator, Iterator
 from media_server.errors import InvalidMediaPath, MediaAccessError, MediaConfigurationError
 from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic
 from media_server.paths import is_link_or_reparse_point, is_within, reject_link_components
-from media_server.media_roots import MediaRoots
+from media_server.libraries import Libraries
 
 
 class MediaFileService:
     """Expose filesystem operations limited to explicit media roots."""
 
-    def __init__(self, roots: MediaRoots, catalog_root: Path) -> None:
+    def __init__(self, libraries: Libraries, inventory_dir: Path) -> None:
         self.index_configuration: IndexConfiguration | None = None
-        self._roots = roots
-        self._catalog_root = Path(catalog_root)
+        self._libraries = libraries
+        self._inventory_dir = Path(inventory_dir)
 
     def configured_roots(self) -> list[dict[str, str]]:
         """Return configured root identifiers without revealing host paths."""
-        return [{"root_id": root_id} for root_id in self._roots.ids()]
+        return [{"root_id": root_id} for root_id in self._libraries.ids()]
 
     def index_root_bindings(self) -> dict[str, Path]:
         """Return validated internal root bindings, never a public tool result."""
-        return self._roots.bindings()
+        return self._libraries.bindings()
 
     def validate_configuration(self) -> None:
         """Validate all configured roots and the existing separate catalog."""
-        self._roots.validate()
+        self._libraries.validate()
 
-        catalog_root = self._get_catalog_root()
+        inventory_dir = self._get_inventory_dir()
         try:
-            catalog_root = catalog_root.resolve(strict=True)
+            inventory_dir = inventory_dir.resolve(strict=True)
         except OSError as error:
             raise MediaConfigurationError(
                 f"Configured catalog directory is unavailable: {error}"
             ) from error
-        if not catalog_root.is_dir():
+        if not inventory_dir.is_dir():
             raise MediaConfigurationError(
                 "Configured catalog path is not a directory."
             )
@@ -70,7 +70,7 @@ class MediaFileService:
         allow_root: bool = False,
     ) -> tuple[Path, Path]:
         """Resolve a relative path while enforcing its media-root boundary."""
-        root = self._roots.resolve(root_id)
+        root = self._libraries.resolve(root_id)
         path = self._parse_relative_path(relative_path)
         if not allow_root and (str(path) in ("", ".") or not path.parts):
             raise InvalidMediaPath("A file path is required.")
@@ -82,22 +82,22 @@ class MediaFileService:
             raise InvalidMediaPath("The requested path is outside its media root.")
         return root, resolved_candidate
 
-    def _get_catalog_root(self) -> Path:
+    def _get_inventory_dir(self) -> Path:
         """Validate the separate catalog destination and its separation."""
-        if not self._catalog_root.is_absolute():
+        if not self._inventory_dir.is_absolute():
             raise MediaConfigurationError(
                 "CATALOG_ROOT must be an absolute path."
             )
-        reject_link_components(self._catalog_root)
-        catalog_root = self._catalog_root.resolve(strict=False)
-        for media_root in self._roots.bindings().values():
-            if is_within(catalog_root, media_root) or is_within(
-                media_root, catalog_root
+        reject_link_components(self._inventory_dir)
+        inventory_dir = self._inventory_dir.resolve(strict=False)
+        for library_root in self._libraries.bindings().values():
+            if is_within(inventory_dir, library_root) or is_within(
+                library_root, inventory_dir
             ):
                 raise MediaConfigurationError(
                     "CATALOG_ROOT must be separate from all media roots."
                 )
-        return catalog_root
+        return inventory_dir
 
     @staticmethod
     def _file_record(path: Path, relative_path: Path) -> dict[str, Any]:
@@ -200,15 +200,42 @@ class MediaFileService:
             directory = directory.parent
         return FileMetadata(**self._file_record(path, path.relative_to(root)))
 
-    def walk_index(self, root_id: str) -> Generator[FileMetadata | IndexDiagnostic | None, None, None]:
-        """Yield metadata, incomplete observations, and cooperative directory boundaries."""
+    def resolve_index_root(self, root_id: str) -> Path:
+        """Return a validated root directory for internal watching, never a public tool result."""
+        return self._libraries.resolve(root_id)
+
+    def walk_index(self, root_id: str, start: str = "") -> Generator[FileMetadata | IndexDiagnostic | None, None, None]:
+        """Yield metadata, incomplete observations, and cooperative directory boundaries.
+
+        A non-empty start limits the walk to that relative directory's subtree. A start that is missing, not a
+        directory, or inside an excluded subtree yields no records and no diagnostics: nothing below it is eligible.
+        """
         try:
-            root = self._roots.resolve(root_id)
+            root = self._libraries.resolve(root_id)
         except (OSError, MediaAccessError) as error:
             logging.getLogger(__name__).warning("Index root %s unavailable: %s", root_id, error)
             yield IndexDiagnostic(root_id, ".", "unavailable", "Media root is unavailable or unsafe.")
             return
-        pending = [root]
+        top = root
+        if start:
+            try:
+                _, top = self._resolve_media_path(root_id, start, allow_root=True)
+                directory = top.parent
+                while is_within(directory, root):
+                    if self._has_no_media_marker(directory):
+                        return
+                    if directory == root:
+                        break
+                    directory = directory.parent
+                if not stat.S_ISDIR(top.lstat().st_mode):
+                    return
+            except (FileNotFoundError, NotADirectoryError):
+                return
+            except (OSError, MediaAccessError) as error:
+                logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, start, error)
+                yield IndexDiagnostic(root_id, start, "incomplete", "Directory observation failed or the path is unsafe.")
+                return
+        pending = [top]
         while pending:
             directory = pending.pop()
             relative = directory.relative_to(root).as_posix()
@@ -241,28 +268,28 @@ class MediaFileService:
 
     def create_inventory(self, root_id: str) -> dict[str, int]:
         """Create missing per-file JSON records in the separate catalog."""
-        root = self._roots.resolve(root_id)
-        catalog_root = self._get_catalog_root()
-        root_catalog = catalog_root / root_id
-        reject_link_components(root_catalog)
-        root_catalog.mkdir(parents=True, exist_ok=True)
-        reject_link_components(root_catalog)
+        root = self._libraries.resolve(root_id)
+        inventory_dir = self._get_inventory_dir()
+        library_inventory = inventory_dir / root_id
+        reject_link_components(library_inventory)
+        library_inventory.mkdir(parents=True, exist_ok=True)
+        reject_link_components(library_inventory)
 
         created = 0
         skipped = 0
         for file_path in self._walk_files(root):
             relative_path = file_path.relative_to(root)
-            catalog_path = root_catalog / relative_path.parent / (
+            record_path = library_inventory / relative_path.parent / (
                 relative_path.name + ".json"
             )
-            reject_link_components(catalog_path)
-            catalog_path.parent.mkdir(parents=True, exist_ok=True)
-            reject_link_components(catalog_path)
+            reject_link_components(record_path)
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            reject_link_components(record_path)
 
-            if catalog_path.exists():
-                if not catalog_path.is_file():
+            if record_path.exists():
+                if not record_path.is_file():
                     raise InvalidMediaPath(
-                        f"Catalog destination is not a regular file: {catalog_path}"
+                        f"Catalog destination is not a regular file: {record_path}"
                     )
                 skipped += 1
                 continue
@@ -271,7 +298,7 @@ class MediaFileService:
             record["checksum"] = self.compute_checksum(
                 root_id, relative_path.as_posix()
             )
-            with catalog_path.open("x", encoding="utf-8") as catalog_file:
+            with record_path.open("x", encoding="utf-8") as catalog_file:
                 json.dump(record, catalog_file, ensure_ascii=False, indent=2)
                 catalog_file.write("\n")
             created += 1
@@ -317,7 +344,7 @@ class MediaFileService:
                 "Rename must stay in the source file's directory; use move instead."
             )
         self._move_file(root_id, source_path, destination_path)
-        return destination.relative_to(self._roots.resolve(root_id)).as_posix()
+        return destination.relative_to(self._libraries.resolve(root_id)).as_posix()
 
     def move_media_file(
         self, root_id: str, source_path: str, destination_path: str
@@ -330,4 +357,4 @@ class MediaFileService:
                 "Move requires a different directory; use rename instead."
             )
         self._move_file(root_id, source_path, destination_path)
-        return destination.relative_to(self._roots.resolve(root_id)).as_posix()
+        return destination.relative_to(self._libraries.resolve(root_id)).as_posix()

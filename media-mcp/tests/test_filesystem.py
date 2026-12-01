@@ -10,7 +10,7 @@ from media_server import filesystem, paths
 from media_server.errors import InvalidMediaPath, MediaConfigurationError
 from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexDiagnostic
-from media_server.media_roots import MediaRoots
+from media_server.libraries import Libraries
 
 
 @pytest.fixture
@@ -18,11 +18,11 @@ def service(tmp_path: Path) -> MediaFileService:
     media_root = tmp_path / "media"
     media_root.mkdir()
     catalog_root = tmp_path / "catalog"
-    return MediaFileService(MediaRoots({"family": media_root}), catalog_root)
+    return MediaFileService(Libraries({"family": media_root}), catalog_root)
 
 
 def test_no_roots_fails_closed(tmp_path: Path) -> None:
-    service = MediaFileService(MediaRoots({}), tmp_path / "catalog")
+    service = MediaFileService(Libraries({}), tmp_path / "catalog")
     with pytest.raises(MediaConfigurationError, match="No media roots"):
         service.list_media_files("family")
 
@@ -106,7 +106,7 @@ def test_inventory_does_not_overwrite_existing_record(
 def test_catalog_cannot_overlap_media_root(tmp_path: Path) -> None:
     media_root = tmp_path / "media"
     media_root.mkdir()
-    service = MediaFileService(MediaRoots({"family": media_root}), media_root / "catalog")
+    service = MediaFileService(Libraries({"family": media_root}), media_root / "catalog")
 
     with pytest.raises(MediaConfigurationError, match="separate"):
         service.create_inventory("family")
@@ -273,3 +273,49 @@ def test_index_reports_incomplete_paths_and_continues(
     errors = [item for item in observations if isinstance(item, IndexDiagnostic)]
     assert errors
     assert all(str(tmp_path) not in item.message for item in errors)
+
+
+def _walk(service: MediaFileService, start: str) -> tuple[list[str], list[IndexDiagnostic]]:
+    observations = list(service.walk_index("family", start))
+    files = sorted(item.relative_path for item in observations if isinstance(item, FileMetadata))
+    return files, [item for item in observations if isinstance(item, IndexDiagnostic)]
+
+
+def test_subtree_walk_enumerates_only_the_start_directory(service: MediaFileService, tmp_path: Path) -> None:
+    root = tmp_path / "media"
+    (root / "album" / "nested").mkdir(parents=True)
+    (root / "album" / "a").write_bytes(b"x")
+    (root / "album" / "nested" / "b").write_bytes(b"x")
+    (root / "album-other").mkdir()
+    (root / "album-other" / "c").write_bytes(b"x")
+    (root / "top").write_bytes(b"x")
+    assert _walk(service, "album") == (["album/a", "album/nested/b"], [])
+    assert _walk(service, "album/nested") == (["album/nested/b"], [])
+    assert _walk(service, "") == (["album-other/c", "album/a", "album/nested/b", "top"], [])
+
+
+@pytest.mark.parametrize("start", ["missing", "missing/deeper", "top", "top/below"])
+def test_subtree_walk_of_missing_or_file_start_is_empty(service: MediaFileService, tmp_path: Path, start: str) -> None:
+    (tmp_path / "media" / "top").write_bytes(b"x")
+    assert _walk(service, start) == ([], [])
+
+
+@pytest.mark.parametrize("marker", ["excluded/no_media.json", "excluded/inner/no_media.json", "no_media.json"])
+def test_subtree_walk_below_marked_directory_is_empty(service: MediaFileService, tmp_path: Path, marker: str) -> None:
+    root = tmp_path / "media"
+    (root / "excluded" / "inner" / "deep").mkdir(parents=True)
+    (root / "excluded" / "inner" / "deep" / "file").write_bytes(b"x")
+    (root / marker).write_text("{}")
+    assert _walk(service, "excluded/inner") == ([], [])
+
+
+def test_subtree_walk_rejects_link_in_start_path(service: MediaFileService, tmp_path: Path) -> None:
+    root = tmp_path / "media"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_bytes(b"x")
+    (root / "linked").symlink_to(outside, target_is_directory=True)
+    files, errors = _walk(service, "linked")
+    assert files == []
+    assert [(error.relative_path, error.code) for error in errors] == [("linked", "incomplete")]
+    assert all(str(tmp_path) not in error.message for error in errors)
