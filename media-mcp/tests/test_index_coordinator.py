@@ -82,6 +82,61 @@ def test_automatic_incremental_discovery_and_periodic_cycles(tmp_path: Path, mon
     assert sorted(path.name for path in tmp_path.iterdir()) == ["catalog", "media"]
 
 
+def test_pass_after_success_is_reconciling_and_stays_verified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    coordinator = make_coordinator(tmp_path, interval=3600)
+    without_notifications(coordinator, monkeypatch)
+    (tmp_path / "media" / "first").write_bytes(b"x")
+    coordinator.start()
+    try:
+        wait_for(lambda: ready(coordinator))
+        first = coordinator.view.status("family")["last_successful_reconciliation_at"]
+        walking, release = threading.Event(), threading.Event()
+        original = coordinator.service.walk_index
+        def blocked(root_id: str, start: str = ""):
+            yield from original(root_id, start)
+            walking.set()
+            assert release.wait(5)
+        monkeypatch.setattr(coordinator.service, "walk_index", blocked)
+        coordinator.request_reconciliation("family")
+        assert walking.wait(5)
+        status = coordinator.view.status("family")
+        assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("reconciling", True, first)
+        assert coordinator.view.stats("family")["verified"] is True
+        release.set()
+        wait_for(lambda: ready(coordinator) and coordinator.view.status("family")["last_successful_reconciliation_at"] != first)
+        assert coordinator.view.status("family")["verified"] is True
+    finally:
+        release.set()
+        coordinator.stop()
+
+
+def test_interval_runs_after_a_cycle_that_outlasts_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    interval = 0.5
+    coordinator = make_coordinator(tmp_path, interval=interval)
+    without_notifications(coordinator, monkeypatch)
+    started, release = threading.Event(), threading.Event()
+    walks: list[float] = []
+    original = coordinator.service.walk_index
+    def slow_first(root_id: str, start: str = ""):
+        walks.append(time.monotonic())
+        yield from original(root_id, start)
+        if not started.is_set():
+            started.set()
+            assert release.wait(5)
+    monkeypatch.setattr(coordinator.service, "walk_index", slow_first)
+    coordinator.start()
+    try:
+        assert started.wait(5)
+        threading.Event().wait(2 * interval)
+        released = time.monotonic()
+        release.set()
+        wait_for(lambda: len(walks) >= 2)
+        assert walks[1] - released >= 0.8 * interval
+    finally:
+        release.set()
+        coordinator.stop()
+
+
 @pytest.mark.parametrize("interval", [60, 1e100])
 def test_external_changes_and_markers_converge_by_reconciliation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interval: float) -> None:
     coordinator = make_coordinator(tmp_path, interval=interval)

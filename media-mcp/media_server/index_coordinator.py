@@ -316,7 +316,7 @@ class IndexCoordinator:
         errors: list[IndexDiagnostic] = []
         error_count = 0
         seen: set[str] = set()
-        self.view.activity(root_id, "scanning")
+        self.view.begin_pass(root_id)
         try:
             batch: list[FileMetadata] = []
             steps = 0
@@ -374,7 +374,8 @@ class IndexCoordinator:
         now = time.monotonic()
         with self._queue_lock:
             if now >= self._next_full:
-                self._next_full = now + self.configuration.reconcile_interval_seconds
+                # Rescheduled by _run when the cycle ends, so the interval is idle time between cycles.
+                self._next_full = float("inf")
                 self._requested.clear()
                 return list(self.root_ids), True
             if self._requested:
@@ -402,12 +403,17 @@ class IndexCoordinator:
             self._started.set()
             while not self._stop.is_set():
                 roots, full = self._wait()
-                if full:
-                    self._ensure_notifications()
-                for root_id in roots:
-                    if not self._checkpoint():
-                        break
-                    self._scan(root_id)
+                try:
+                    if full:
+                        self._ensure_notifications()
+                    for root_id in roots:
+                        if not self._checkpoint():
+                            break
+                        self._scan(root_id)
+                finally:
+                    if full:
+                        with self._queue_lock:
+                            self._next_full = time.monotonic() + self.configuration.reconcile_interval_seconds
         except Exception as error:
             logger.exception("Media index worker failed")
             if not self._started.is_set():

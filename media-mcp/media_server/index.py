@@ -34,7 +34,7 @@ class IndexDiagnostic:
     message: str
 
 
-IndexState = Literal["scanning", "ready", "degraded", "error"]
+IndexState = Literal["scanning", "reconciling", "ready", "degraded", "error"]
 
 
 @dataclass
@@ -158,6 +158,17 @@ class IndexView:
             root.state, root.verified, root.errors = state, verified, errors
             if timestamp is not None:
                 root.last_success = timestamp
+
+    def begin_pass(self, root_id: str) -> None:
+        """Mark the start of a full pass: a verified ready root keeps its verification while it is reconciled."""
+        with self._lock:
+            root = self._root(root_id)
+            if root.state == "error":
+                root.verified = False
+            elif root.state == "ready" and root.verified:
+                root.state = "reconciling"
+            else:
+                root.state, root.verified, root.errors = "scanning", False, ()
 
     def notifications(self, root_id: str, active: bool, error: IndexDiagnostic | None = None) -> None:
         with self._lock:

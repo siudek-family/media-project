@@ -89,7 +89,7 @@ If a subscription cannot be established (for example `fs.inotify.max_user_watche
 
 #### Periodic reconciliation
 
-Every interval, each root is fully traversed. Successful passes reflect stable external creates, edits, deletions, moves, directory renames and marker changes, including any that notifications missed. Paths are the identifiers: there are no stable file identities or operation-history guarantees.
+Each root is fully traversed again once the interval has passed since the previous full cycle **ended**, so on a large library where one pass takes longer than the interval, passes do not run back to back. A notification overflow or an index failure after a rename or move requests a prompt pass that does not wait for the interval. Successful passes reflect stable external creates, edits, deletions, moves, directory renames and marker changes, including any that notifications missed. Paths are the identifiers: there are no stable file identities or operation-history guarantees.
 
 One inaccessible, rejected, or disappearing path makes coverage degraded for its root. Observed additions/updates still publish, but records the pass did not see are removed only after a completely successful, uncancelled pass of that root. Previously indexed records therefore remain during incomplete observations. Unavailable roots retry independently without preventing other roots from reconciling.
 
@@ -105,12 +105,13 @@ If the filesystem changes but the destination cannot be indexed, the tool raises
 
 | State | Meaning |
 | --- | --- |
-| `scanning` | Initial discovery or another full observation is in progress. |
+| `scanning` | A full observation is in progress and no earlier pass has verified the root: initial discovery, or the pass after degraded coverage. |
+| `reconciling` | A full observation is rechecking a root whose previous pass succeeded; the root stays verified. |
 | `ready` | The latest full observation succeeded in this process. |
 | `degraded` | Filesystem coverage was incomplete; prior records are retained. |
 | `error` | A mutation's index update, a reconciliation, or the worker failed. |
 
-`verified` is true only after a successful latest full observation in this process, never a real-time guarantee. Restart resets everything: the index is empty, `verified` is false and the last reconciliation time is `null` until the first pass succeeds. Mutation errors remain visible until a successful reconciliation clears them; `notifications_unavailable` remains while notifications are inactive.
+`verified` is true only after a successful latest full observation in this process, never a real-time guarantee. It stays true while a later pass is `reconciling` and changes only when that pass ends, so clients deciding whether statistics are complete should read `verified` rather than compare `state` with `ready`. Restart resets everything: the index is empty, `verified` is false and the last reconciliation time is `null` until the first pass succeeds. Mutation errors remain visible until a successful reconciliation clears them; `notifications_unavailable` remains while notifications are inactive.
 
 `get_media_stats(root_id)` summarizes one root from the in-memory index. It returns the same status fields plus `total` and `media` (file count and bytes; `media` covers every kind except `other`), `by_kind` (always `image`, `video`, `audio` and `other`), `by_extension` and `other_extensions`. For example, a ready root with two photos, one video and one sidecar looks like:
 
