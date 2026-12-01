@@ -13,7 +13,6 @@ from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
 from media_server.config import load_media_service
-from media_server.index import IndexStorage
 
 
 @pytest.fixture
@@ -26,19 +25,20 @@ def run_child(config_path: Path, control: Path) -> None:
 
     service = load_media_service(config_path)
     original_walk = service.walk_index
-    def controlled_walk(root_id: str):
-        (control / "paused").write_text("scanning")
-        while not (control / "release").exists():
-            if server.media_index is not None and server.media_index._stop.is_set():
-                return
-            time.sleep(0.005)
-        yield from original_walk(root_id)
+    def controlled_walk(root_id: str, start: str = ""):
+        if not start:  # Pause full passes only; notification-driven subtree walks run freely.
+            (control / "paused").write_text("scanning")
+            while not (control / "release").exists():
+                if server.media_index is not None and server.media_index._stop.is_set():
+                    return
+                time.sleep(0.005)
+        yield from original_walk(root_id, start)
     service.walk_index = controlled_walk
     server.media_service = service
     server.mcp.run()
     assert server.media_index is None
-    assert not any(thread.name == "media-index" for thread in threading.enumerate())
-    (control / "stopped").write_text("worker joined and storage closed")
+    assert not any(thread.name in ("media-index", "media-index-watcher") for thread in threading.enumerate())
+    (control / "stopped").write_text("worker and watcher joined")
 
 
 async def call_json(session: ClientSession, name: str, **arguments) -> dict:
@@ -55,8 +55,23 @@ async def wait_path(path: Path) -> None:
         await asyncio.sleep(0.005)
 
 
+async def wait_status(session: ClientSession, predicate) -> dict:
+    deadline = time.monotonic() + 5
+    while True:
+        status = await call_json(session, "get_media_index_status", root_id="family")
+        if predicate(status):
+            return status
+        assert time.monotonic() < deadline, status
+        await asyncio.sleep(0.005)
+
+
+async def indexed(session: ClientSession) -> list[str]:
+    page = await call_json(session, "list_indexed_media_files", root_id="family")
+    return [record["relative_path"] for record in page["records"]]
+
+
 @pytest.mark.anyio
-async def test_stdio_discovery_restart_recovery_and_cleanup(tmp_path: Path) -> None:
+async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path) -> None:
     root, catalog = tmp_path / "media", tmp_path / "catalog"
     root.mkdir()
     catalog.mkdir()
@@ -64,9 +79,10 @@ async def test_stdio_discovery_restart_recovery_and_cleanup(tmp_path: Path) -> N
     (root / "nested").mkdir()
     (root / "nested" / "b").write_bytes(b"x")
     config_path = tmp_path / "config.json"
-    config_path.write_text(json.dumps({"media_roots": {"family": str(root)}, "catalog_root": str(catalog)}))
-    database = tmp_path / ".media-index" / "index.sqlite3"
-    historical = None
+    # A one-hour interval: after the initial pass, changes can only arrive through notifications.
+    config_path.write_text(json.dumps({
+        "media_roots": {"family": str(root)}, "catalog_root": str(catalog), "index": {"reconcile_interval_seconds": 3600},
+    }))
     for restart in (False, True):
         control = tmp_path / ("restart" if restart else "initial")
         control.mkdir()
@@ -80,38 +96,40 @@ async def test_stdio_discovery_restart_recovery_and_cleanup(tmp_path: Path) -> N
                     await session.initialize()
                     await wait_path(control / "paused")
                     status = await asyncio.wait_for(call_json(session, "get_media_index_status", root_id="family"), 1)
+                    # Every process starts empty and unverified: nothing is restored from a previous run.
                     assert status["state"] == "scanning"
                     assert status["verified"] is False
-                    assert status["last_successful_reconciliation_at"] == historical
-                    restored = await call_json(session, "list_indexed_media_files", root_id="family")
-                    assert restored["record_count"] == restored["total_count"] == (2 if restart else 0)
-                    if restart:
-                        assert [record["relative_path"] for record in restored["records"]] == ["a", "nested/b"]
-                        assert restored["records"][1]["size_bytes"] == 1
+                    assert status["last_successful_reconciliation_at"] is None
+                    assert status["live_notifications"] is True
+                    started = await call_json(session, "list_indexed_media_files", root_id="family")
+                    assert started["record_count"] == started["total_count"] == 0
                     (control / "release").write_text("continue")
-                    deadline = time.monotonic() + 5
-                    while True:
-                        status = await call_json(session, "get_media_index_status", root_id="family")
-                        if status["state"] == "ready":
-                            break
-                        assert time.monotonic() < deadline
-                        await asyncio.sleep(0.005)
+                    status = await wait_status(session, lambda status: status["state"] == "ready")
                     assert status["verified"] is True
-                    historical = status["last_successful_reconciliation_at"]
                     page = await call_json(session, "list_indexed_media_files", root_id="family")
-                    assert [record["relative_path"] for record in page["records"]] == (["c", "nested/b"] if restart else ["a", "nested/b"])
-                    if restart:
-                        assert page["records"][1]["size_bytes"] == 7
-                        assert page["revision"] > restored["revision"]
+                    assert [record["relative_path"] for record in page["records"]] == (
+                        ["c", "late", "nested/b"] if restart else ["a", "nested/b"]
+                    )
+                    assert page["revision"] > started["revision"]
                     assert page["errors"] == []
+                    if restart:
+                        assert page["records"][2]["size_bytes"] == 7
+                    else:
+                        (root / "late").write_bytes(b"x")
+                        deadline = time.monotonic() + 5
+                        while await indexed(session) != ["a", "late", "nested/b"]:
+                            assert time.monotonic() < deadline
+                            await asyncio.sleep(0.01)
+                        assert (await call_json(session, "get_media_index_status", root_id="family"))[
+                            "last_successful_reconciliation_at"] == status["last_successful_reconciliation_at"]
                     tools = await session.list_tools()
                     assert len(tools.tools) == 9
-            assert (control / "stopped").read_text() == "worker joined and storage closed"
+            assert (control / "stopped").read_text() == "worker and watcher joined"
             error_log.seek(0)
             assert "Traceback" not in error_log.read()
-        store = IndexStorage(database, {"family": root})
-        assert len(store.load_batch("family", "", 100)) == 2
-        store.close()
+        assert sorted(path.name for path in tmp_path.iterdir() if path.name not in ("initial", "restart")) == [
+            "catalog", "config.json", "media",
+        ]
         if not restart:
             (root / "a").unlink()
             (root / "nested" / "b").write_bytes(b"changed")

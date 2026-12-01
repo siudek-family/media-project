@@ -35,7 +35,7 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
     coordinator = IndexCoordinator(service, service.index_configuration)
     try:
         # Shielded so that cancellation (shutdown, Ctrl+C) cannot abandon a half-started or half-stopped worker
-        # that still holds the exclusive database lock.
+        # or leave its change-notification observer running.
         with anyio.CancelScope(shield=True):
             await asyncio.to_thread(coordinator.start)
         media_index = coordinator
@@ -195,7 +195,7 @@ def main() -> None:
     except MediaConfigurationError as error:
         print(f"Media MCP server failed to start: {error}", file=sys.stderr)
         raise SystemExit(1) from None
-    # An index that cannot open fails the lifespan: the worker logs the storage details to stderr and the process
+    # An index worker that cannot start fails the lifespan: the worker logs the details to stderr and the process
     # exits non-zero (stdio re-raises; uvicorn reports "Application startup failed" and exits with code 3).
     if http is None:
         mcp.run()

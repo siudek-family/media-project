@@ -16,9 +16,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY media_server/ ./media_server/
-RUN uv sync --locked --no-dev \
-    && mkdir -p /app/media_server/.media-index \
-    && chown media:media /app/media_server/.media-index
+RUN uv sync --locked --no-dev
 
 USER media
 ENV MEDIA_MCP_TRANSPORT=streamable-http \

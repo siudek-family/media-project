@@ -28,7 +28,7 @@ async def call(session: ClientSession, name: str, **args: object) -> str:
 
 
 async def happy(pkg: Path, sb: Path) -> None:
-    for d in ["media/alpha/sub", "media/zeta", "catalog", "state"]:
+    for d in ["media/alpha/sub", "media/zeta", "catalog"]:
         (sb / d).mkdir(parents=True, exist_ok=True)
     (sb / "media/alpha/photo.jpg").write_bytes(b"image-data")
     (sb / "media/zeta/clip.mp4").write_bytes(b"video")
@@ -36,7 +36,8 @@ async def happy(pkg: Path, sb: Path) -> None:
         # zeta first on purpose: listing must still be sorted
         "media_roots": {"zeta": str(sb / "media/zeta"), "alpha": str(sb / "media/alpha")},
         "catalog_root": str(sb / "catalog"),
-        "index": {"database_path": str(sb / "state/index.sqlite3"), "reconcile_interval_seconds": 0.2},
+        # A long interval: after the first pass, index changes can only come from live notifications.
+        "index": {"reconcile_interval_seconds": 3600},
     })
     params = StdioServerParameters(command=PY, args=["-c", LAUNCH], cwd=str(pkg))
     async with stdio_client(params) as (read, write):
@@ -57,6 +58,14 @@ async def happy(pkg: Path, sb: Path) -> None:
             await call(session, "get_media_index_status", root_id="alpha")
             await call(session, "list_indexed_media_files", root_id="alpha")
             await call(session, "list_indexed_media_files", root_id="zeta")
+            # live notification: an external file must appear without a reconciliation pass
+            (sb / "media/alpha/sub/live.jpg").write_bytes(b"live")
+            for _ in range(50):
+                page = json.loads((await session.call_tool("list_indexed_media_files", {"root_id": "alpha"})).content[0].text)
+                if "sub/live.jpg" in [r["relative_path"] for r in page.get("records", [])]:
+                    break
+                await asyncio.sleep(0.1)
+            await call(session, "list_indexed_media_files", root_id="alpha")
             # probes
             await call(session, "list_media_files", root_id="nope")
             await call(session, "get_file_info", root_id="alpha", relative_path="../zeta/clip.mp4")
@@ -86,15 +95,17 @@ def startup(pkg: Path, sb: Path) -> None:
         "symlink-root": {"media_roots": {"family": str(sb / "link")}, "catalog_root": cat},
         "2nd-root-missing": {"media_roots": {"a": str(sb / "ok"), "b": str(sb / "missing")}, "catalog_root": cat},
         "catalog-in-root": {"media_roots": {"family": str(sb)}, "catalog_root": cat},
-        "index-in-root": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
-                          "index": {"database_path": str(sb / "ok/db.sqlite3")}},
+        "unknown-index-key": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
+                              "index": {"database_path": str(sb / "state/db.sqlite3")}},
+        "bad-interval": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
+                         "index": {"reconcile_interval_seconds": 0}},
     }
     for name, data in cases.items():
         write_config(pkg, data)
         proc = subprocess.run([PY, "-c", LAUNCH], cwd=pkg, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=20)
         err = [l for l in proc.stderr.splitlines() if not l.startswith("[server module]")]
-        print(f"{name:18} exit={proc.returncode} {' | '.join(err)[-300:]}")
+        print(f"{name:22} exit={proc.returncode} {' | '.join(err)[-300:]}")
 
 
 if __name__ == "__main__":
