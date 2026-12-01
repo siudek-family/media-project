@@ -8,13 +8,12 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from importlib.metadata import version
-from typing import Annotated, Any, AsyncIterator, Callable, Literal, NamedTuple, TypeVar
+from typing import Any, AsyncIterator, Callable, Literal, NamedTuple, TypeVar
 
 import anyio
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import Field
 
 from media_server.config import load_media_service
 from media_server.errors import MediaAccessError, MediaConfigurationError
@@ -97,15 +96,6 @@ def list_configured_roots() -> str:
 
 
 @_tool
-def list_media_files(root_id: str, directory: str = ".") -> str:
-    """List regular files and basic metadata in a configured directory."""
-    return json.dumps(
-        _get_media_service().list_media_files(root_id, directory),
-        ensure_ascii=False,
-    )
-
-
-@_tool
 def get_file_info(root_id: str, relative_path: str) -> str:
     """Read basic metadata for one regular media file."""
     return json.dumps(
@@ -156,10 +146,10 @@ def get_media_index_status(root_id: str) -> str:
 
 
 @_tool
-def list_indexed_media_files(root_id: str, offset: Annotated[int, Field(strict=True, ge=0)] = 0,
-                             limit: Annotated[int, Field(strict=True, ge=1, le=1000)] = 100) -> str:
-    """Read a bounded recursive memory-only page; restart pagination if its revision changes."""
-    return json.dumps(_get_media_index().view.page(root_id, offset, limit), ensure_ascii=False)
+def get_media_stats(root_id: str) -> str:
+    """Summarize one root from the in-memory index: file and byte totals, media totals, per-kind and per-extension counts,
+    with the index freshness fields; numbers are partial until verified is true."""
+    return json.dumps(_get_media_index().view.stats(root_id), ensure_ascii=False)
 
 
 class HttpOptions(NamedTuple):

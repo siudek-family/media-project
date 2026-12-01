@@ -50,15 +50,15 @@ def test_server_registers_expected_tools() -> None:
 
     assert tool_names == {
         "list_configured_roots",
-        "list_media_files",
         "get_file_info",
         "compute_checksum",
         "create_inventory",
         "rename_media_file",
         "move_media_file",
         "get_media_index_status",
-        "list_indexed_media_files",
+        "get_media_stats",
     }
+    assert not tool_names & {"list_media_files", "list_indexed_media_files"}
 
 
 def test_root_listing_does_not_disclose_paths(
@@ -170,7 +170,9 @@ async def test_lifespan_starts_when_notifications_are_unavailable(
         assert status["verified"] is True
         assert [error["code"] for error in status["errors"]] == ["notifications_unavailable"]
         assert str(tmp_path) not in json.dumps(status)
-        assert json.loads(server.list_indexed_media_files("family"))["total_count"] == 1
+        stats = json.loads(server.get_media_stats("family"))
+        assert stats["total"] == {"files": 1, "bytes": 1}
+        assert str(tmp_path) not in json.dumps(stats)
     assert server.media_index is None
 
 
@@ -203,7 +205,7 @@ async def test_mutation_acknowledgment_does_not_block_status(
             assert not mutation.done()
             release.set()
             assert text(await asyncio.wait_for(mutation, 5)) == "destination"
-            assert json.loads(server.list_indexed_media_files("family"))["records"][0]["relative_path"] == "destination"
+            assert coordinator.view.paths("family") == ["destination"]
             with pytest.raises(ToolError, match="traversal"):
                 await server.mcp.call_tool("rename_media_file", {**rename, "source_path": "../outside"})
             (tmp_path / "media" / "album").mkdir()
@@ -218,51 +220,47 @@ async def test_mutation_acknowledgment_does_not_block_status(
                 await mutation
 
 
-def test_index_queries_are_coherent_recursive_and_memory_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.MonkeyPatch) -> None:
     view = IndexView(["family"])
     view.publish("family", (
-        FileMetadata("z", "z", 1, "now"), FileMetadata("a", "nested/a", 2, "now"), FileMetadata("b", "b", 3, "now"),
+        FileMetadata("z.mov", "z.mov", 1, "now"), FileMetadata("a.jpg", "nested/a.jpg", 2, "now"), FileMetadata("b", "b", 3, "now"),
     ))
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=view))
     monkeypatch.setattr(Path, "stat", lambda *args, **kwargs: pytest.fail("Query must not read filesystem"))
-    page = json.loads(server.list_indexed_media_files("family", 1, 1))
-    assert [item["relative_path"] for item in page["records"]] == ["nested/a"]
-    assert page["total_count"] == page["record_count"] == 3
-    assert page["revision"] == json.loads(server.get_media_index_status("family"))["revision"]
-    assert page["state"] == "scanning" and page["verified"] is False
-    assert json.loads(server.list_indexed_media_files("family", 9))["records"] == []
+    stats = json.loads(server.get_media_stats("family"))
+    assert stats["total"] == {"files": 3, "bytes": 6}
+    assert stats["media"] == {"files": 2, "bytes": 3}
+    assert set(stats["by_kind"]) == {"image", "video", "audio", "other"}
+    assert [item["extension"] for item in stats["by_extension"]] == ["", ".jpg", ".mov"]
+    assert stats["other_extensions"] == {"extensions": 0, "files": 0, "bytes": 0}
+    assert stats["record_count"] == 3
+    assert stats["revision"] == json.loads(server.get_media_index_status("family"))["revision"]
+    assert stats["state"] == "scanning" and stats["verified"] is False
     view.activity("family", "ready", verified=True, timestamp="historical")
     assert json.loads(server.get_media_index_status("family"))["verified"] is True
     for state in ("scanning", "degraded", "error"):
         error = IndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
         view.activity("family", state, errors=(error,))
-        status = json.loads(server.get_media_index_status("family"))
-        assert status["state"] == state
-        assert status["verified"] is False
-        assert status["last_successful_reconciliation_at"] == "historical"
-        assert status["errors"][0]["relative_path"] == "nested/a"
-
-
-@pytest.mark.parametrize(("offset", "limit"), [(-1, 100), (0, 0), (0, 1001), (True, 100), (0, False), (0.5, 100), (0, "10")])
-def test_index_queries_reject_invalid_numeric_inputs(monkeypatch: pytest.MonkeyPatch, offset, limit) -> None:
-    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
-    with pytest.raises(MediaConfigurationError):
-        server.list_indexed_media_files("family", offset, limit)
+        for tool in (server.get_media_index_status, server.get_media_stats):
+            status = json.loads(tool("family"))
+            assert status["state"] == state
+            assert status["verified"] is False
+            assert status["last_successful_reconciliation_at"] == "historical"
+            assert status["errors"][0]["relative_path"] == "nested/a"
 
 
 def test_index_queries_reject_unknown_roots(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
-    for tool in [server.get_media_index_status, server.list_indexed_media_files]:
+    for tool in [server.get_media_index_status, server.get_media_stats]:
         with pytest.raises(MediaConfigurationError, match="Unknown media root"):
             tool("unknown")
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("argument", [{"offset": True}, {"limit": 1.5}, {"offset": "1"}, {"limit": 1001}])
-async def test_wire_pagination_rejects_coercible_invalid_values(monkeypatch: pytest.MonkeyPatch, argument: dict) -> None:
+async def test_unknown_root_reaches_the_client_as_a_tool_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
-    with pytest.raises(Exception, match="validation error"):
-        await server.mcp.call_tool("list_indexed_media_files", {"root_id": "family", **argument})
+    with pytest.raises(ToolError, match="Unknown media root: unknown"):
+        await server.mcp.call_tool("get_media_stats", {"root_id": "unknown"})
 
 
 def test_main_serves_streamable_http_with_configured_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,13 +336,13 @@ async def test_media_errors_reach_the_client_but_unexpected_errors_stay_hidden(m
         return tool
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=SimpleNamespace(
         status=fail("Filesystem operation succeeded but indexing failed. Do not blindly retry.", IndexMutationError),
-        page=fail("/secret/host/path", RuntimeError),
+        stats=fail("/secret/host/path", RuntimeError),
     )))
 
     with pytest.raises(ToolError, match="Do not blindly retry"):
         await server.mcp.call_tool("get_media_index_status", {"root_id": "family"})
     with pytest.raises(ToolError) as hidden:
-        await server.mcp.call_tool("list_indexed_media_files", {"root_id": "family"})
+        await server.mcp.call_tool("get_media_stats", {"root_id": "family"})
     assert "/secret/host/path" not in str(hidden.value)
     with pytest.raises(IndexMutationError):
         server.get_media_index_status("family")

@@ -65,9 +65,9 @@ async def wait_status(session: ClientSession, predicate) -> dict:
         await asyncio.sleep(0.005)
 
 
-async def indexed(session: ClientSession) -> list[str]:
-    page = await call_json(session, "list_indexed_media_files", root_id="family")
-    return [record["relative_path"] for record in page["records"]]
+async def extension_counts(session: ClientSession) -> dict[str, tuple[int, int]]:
+    stats = await call_json(session, "get_media_stats", root_id="family")
+    return {item["extension"]: (item["files"], item["bytes"]) for item in stats["by_extension"]}
 
 
 @pytest.mark.anyio
@@ -75,9 +75,9 @@ async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path)
     root, catalog = tmp_path / "media", tmp_path / "catalog"
     root.mkdir()
     catalog.mkdir()
-    (root / "a").write_bytes(b"x")
+    (root / "a.jpg").write_bytes(b"x")
     (root / "nested").mkdir()
-    (root / "nested" / "b").write_bytes(b"x")
+    (root / "nested" / "b.mp4").write_bytes(b"x")
     config_path = tmp_path / "config.json"
     # A one-hour interval: after the initial pass, changes can only arrive through notifications.
     config_path.write_text(json.dumps({
@@ -101,29 +101,30 @@ async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path)
                     assert status["verified"] is False
                     assert status["last_successful_reconciliation_at"] is None
                     assert status["live_notifications"] is True
-                    started = await call_json(session, "list_indexed_media_files", root_id="family")
-                    assert started["record_count"] == started["total_count"] == 0
+                    started = await call_json(session, "get_media_stats", root_id="family")
+                    assert started["record_count"] == started["total"]["files"] == 0
                     (control / "release").write_text("continue")
                     status = await wait_status(session, lambda status: status["state"] == "ready")
                     assert status["verified"] is True
-                    page = await call_json(session, "list_indexed_media_files", root_id="family")
-                    assert [record["relative_path"] for record in page["records"]] == (
-                        ["c", "late", "nested/b"] if restart else ["a", "nested/b"]
+                    stats = await call_json(session, "get_media_stats", root_id="family")
+                    assert await extension_counts(session) == (
+                        {".jpg": (1, 1), ".mp3": (1, 1), ".mp4": (1, 7)} if restart else {".jpg": (1, 1), ".mp4": (1, 1)}
                     )
-                    assert page["revision"] > started["revision"]
-                    assert page["errors"] == []
+                    assert stats["media"] == ({"files": 3, "bytes": 9} if restart else {"files": 2, "bytes": 2})
+                    assert stats["revision"] > started["revision"]
+                    assert stats["errors"] == []
                     if restart:
-                        assert page["records"][2]["size_bytes"] == 7
+                        assert (await call_json(session, "get_file_info", root_id="family", relative_path="c.mp3"))["size_bytes"] == 1
                     else:
-                        (root / "late").write_bytes(b"x")
+                        (root / "late.jpg").write_bytes(b"x")
                         deadline = time.monotonic() + 5
-                        while await indexed(session) != ["a", "late", "nested/b"]:
+                        while await extension_counts(session) != {".jpg": (2, 2), ".mp4": (1, 1)}:
                             assert time.monotonic() < deadline
                             await asyncio.sleep(0.01)
                         assert (await call_json(session, "get_media_index_status", root_id="family"))[
                             "last_successful_reconciliation_at"] == status["last_successful_reconciliation_at"]
                     tools = await session.list_tools()
-                    assert len(tools.tools) == 9
+                    assert len(tools.tools) == 8
             assert (control / "stopped").read_text() == "worker and watcher joined"
             error_log.seek(0)
             assert "Traceback" not in error_log.read()
@@ -131,9 +132,9 @@ async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path)
             "catalog", "config.json", "media",
         ]
         if not restart:
-            (root / "a").unlink()
-            (root / "nested" / "b").write_bytes(b"changed")
-            (root / "c").write_bytes(b"x")
+            (root / "a.jpg").unlink()
+            (root / "nested" / "b.mp4").write_bytes(b"changed")
+            (root / "c.mp3").write_bytes(b"x")
 
 
 if __name__ == "__main__":
