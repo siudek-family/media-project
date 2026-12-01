@@ -75,6 +75,45 @@ def test_record_accessor_and_status_states() -> None:
     assert view.status("family")["last_successful_reconciliation_at"] == "recovered"
 
 
+def test_pass_after_success_is_reconciling_and_stays_verified() -> None:
+    view = IndexView(["family"])
+    view.begin_pass("family")
+    status = view.status("family")
+    assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("scanning", False, None)
+    view.activity("family", "ready", verified=True, timestamp="first")
+    view.begin_pass("family")
+    status = view.status("family")
+    assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("reconciling", True, "first")
+    view.activity("family", "ready", verified=True, timestamp="second")
+    status = view.status("family")
+    assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("ready", True, "second")
+
+
+def test_reconciling_pass_that_does_not_succeed_drops_verification() -> None:
+    view = IndexView(["family"])
+    view.activity("family", "ready", verified=True, timestamp="first")
+    view.begin_pass("family")
+    rejected = IndexDiagnostic("family", "nested", "access_denied", "Directory could not be enumerated.")
+    view.activity("family", "degraded", errors=(rejected,))
+    status = view.status("family")
+    assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("degraded", False, "first")
+    view.begin_pass("family")
+    status = view.status("family")
+    assert (status["state"], status["verified"], status["errors"]) == ("scanning", False, [])
+    assert status["last_successful_reconciliation_at"] == "first"
+
+
+def test_pass_in_error_state_keeps_the_error() -> None:
+    view = IndexView(["family"])
+    view.activity("family", "ready", verified=True, timestamp="first")
+    failure = IndexDiagnostic("family", "nested", "mutation_failed", "Indexing failed.")
+    view.activity("family", "error", errors=(failure,))
+    view.begin_pass("family")
+    status = view.status("family")
+    assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("error", False, "first")
+    assert [error["code"] for error in status["errors"]] == ["mutation_failed"]
+
+
 def test_notification_state_survives_pass_transitions() -> None:
     view = IndexView(["family"])
     unavailable = IndexDiagnostic("family", ".", "notifications_unavailable", "Live change notifications are unavailable.")
