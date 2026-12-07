@@ -30,8 +30,8 @@
 		"CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
 	},
 
-	// Set the mounted directories' owner to vscode and apply the permissions required by SSH.
-	"postCreateCommand": "sudo chown -R vscode:vscode /home/vscode/.ssh /home/vscode/.copilot /home/vscode/.claude && chmod 700 /home/vscode/.ssh && find /home/vscode/.ssh -type f -exec chmod 600 {} +",
+	// Install exiftool (the media-mcp tests read embedded capture dates with it), then set the mounted directories' owner to vscode and apply the permissions required by SSH.
+	"postCreateCommand": "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libimage-exiftool-perl && sudo chown -R vscode:vscode /home/vscode/.ssh /home/vscode/.copilot /home/vscode/.claude && chmod 700 /home/vscode/.ssh && find /home/vscode/.ssh -type f -exec chmod 600 {} +",
 	"customizations": {
 		"vscode": {
 			"extensions": [

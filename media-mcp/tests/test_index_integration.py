@@ -13,6 +13,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
 
 from media_server.config import load_media_service
+from tests.media_fixtures import requires_exiftool, write_mp4, write_png
 
 
 @pytest.fixture
@@ -25,6 +26,7 @@ def run_child(config_path: Path, control: Path) -> None:
 
     service = load_media_service(config_path)
     original_walk = service.walk_index
+
     def controlled_walk(root_id: str, start: str = ""):
         if not start:  # Pause full passes only; notification-driven subtree walks run freely.
             (control / "paused").write_text("scanning")
@@ -33,11 +35,12 @@ def run_child(config_path: Path, control: Path) -> None:
                     return
                 time.sleep(0.005)
         yield from original_walk(root_id, start)
+
     service.walk_index = controlled_walk
     server.media_service = service
     server.mcp.run()
-    assert server.media_index is None
-    assert not any(thread.name in ("media-index", "media-index-watcher") for thread in threading.enumerate())
+    assert server.media_index is None and server.rename_candidates is None
+    assert not any(thread.name in ("media-index", "media-index-watcher", "rename-candidates") for thread in threading.enumerate())
     (control / "stopped").write_text("worker and watcher joined")
 
 
@@ -80,14 +83,15 @@ async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path)
     (root / "nested" / "b.mp4").write_bytes(b"x")
     config_path = tmp_path / "config.json"
     # A one-hour interval: after the initial pass, changes can only arrive through notifications.
-    config_path.write_text(json.dumps({
-        "media_roots": {"family": str(root)}, "catalog_root": str(catalog), "index": {"reconcile_interval_seconds": 3600},
-    }))
+    config_path.write_text(
+        json.dumps({"media_roots": {"family": str(root)}, "catalog_root": str(catalog), "index": {"reconcile_interval_seconds": 3600}})
+    )
     for restart in (False, True):
         control = tmp_path / ("restart" if restart else "initial")
         control.mkdir()
         parameters = StdioServerParameters(
-            command=sys.executable, args=[str(Path(__file__).resolve()), "--serve", str(config_path), str(control)],
+            command=sys.executable,
+            args=[str(Path(__file__).resolve()), "--serve", str(config_path), str(control)],
             cwd=str(Path(__file__).resolve().parents[1]),
         )
         with (control / "stderr").open("w+") as error_log:
@@ -122,19 +126,89 @@ async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path)
                             assert time.monotonic() < deadline
                             await asyncio.sleep(0.01)
                         assert (await call_json(session, "get_media_index_status", root_id="family"))[
-                            "last_successful_reconciliation_at"] == status["last_successful_reconciliation_at"]
+                            "last_successful_reconciliation_at"
+                        ] == status["last_successful_reconciliation_at"]
                     tools = await session.list_tools()
-                    assert len(tools.tools) == 8
+                    assert len(tools.tools) == 9
             assert (control / "stopped").read_text() == "worker and watcher joined"
             error_log.seek(0)
             assert "Traceback" not in error_log.read()
         assert sorted(path.name for path in tmp_path.iterdir() if path.name not in ("initial", "restart")) == [
-            "catalog", "config.json", "media",
+            "catalog",
+            "config.json",
+            "media",
         ]
         if not restart:
             (root / "a.jpg").unlink()
             (root / "nested" / "b.mp4").write_bytes(b"changed")
             (root / "c.mp3").write_bytes(b"x")
+
+
+async def wait_candidates(session: ClientSession, predicate) -> dict:
+    deadline = time.monotonic() + 10
+    while True:
+        response = await call_json(session, "get_rename_candidates", root_id="family")
+        if response["current"] and predicate(response):
+            return response
+        assert time.monotonic() < deadline, response
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.anyio
+@requires_exiftool
+async def test_stdio_rename_candidates_follow_notifications_and_renames(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    root, catalog, control = tmp_path / "media", tmp_path / "catalog", tmp_path / "control"
+    month = root / "2020" / "05"
+    for directory in (month, catalog, control):
+        directory.mkdir(parents=True)
+    write_png(month / "IMG_1.PNG", EXIF_DateTimeOriginal="2020:05:12 14:30:15")
+    write_png(month / "IMG_9.png", EXIF_DateTimeOriginal="2019:03:02 10:00:00")
+    write_png(root / "IMG_0.png", EXIF_DateTimeOriginal="2020:05:12 14:30:15")
+    (control / "release").write_text("continue")
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "media_roots": {"family": str(root)},
+                "catalog_root": str(catalog),
+                "index": {"reconcile_interval_seconds": 3600},
+                "timezone": "Europe/Warsaw",
+            }
+        )
+    )
+    parameters = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).resolve()), "--serve", str(config_path), str(control)],
+        cwd=str(Path(__file__).resolve().parents[1]),
+    )
+    with (control / "stderr").open("w+") as error_log:
+        async with stdio_client(parameters, errlog=error_log) as (read, write):
+            async with ClientSession(read, write, read_timeout_seconds=5) as session:
+                await session.initialize()
+                first = await wait_candidates(session, lambda response: True)
+                assert [(item["relative_path"], item["proposed_name"]) for item in first["rename_candidates"]] == [
+                    ("2020/05/IMG_1.PNG", "20200512-143015.IMG_1.png")
+                ]
+                misplaced = [(item["relative_path"], item["expected_folder"]) for item in first["misplaced"]]
+                assert misplaced == [("2020/05/IMG_9.png", "2019/03")]
+                # A video added outside MCP arrives through a notification; its UTC time is converted to Warsaw time.
+                write_mp4(month / "clip.MP4", datetime(2020, 5, 12, 12, 0, 0), None)
+                added = await wait_candidates(session, lambda response: len(response["rename_candidates"]) == 2)
+                assert added["rename_candidates"][1]["proposed_name"] == "20200512-140000.clip.mp4"
+                assert added["rename_candidates"][1]["source_tag"] == "QuickTime:CreateDate"
+                result = await session.call_tool(
+                    "rename_media_file",
+                    {"root_id": "family", "source_path": "2020/05/IMG_1.PNG", "destination_path": "2020/05/20200512-143015.IMG_1.png"},
+                )
+                assert not result.is_error
+                after = await wait_candidates(session, lambda response: len(response["rename_candidates"]) == 1)
+                assert [item["relative_path"] for item in after["rename_candidates"]] == ["2020/05/clip.MP4"]
+                assert str(tmp_path) not in json.dumps(after)
+        assert (control / "stopped").read_text() == "worker and watcher joined"
+        error_log.seek(0)
+        assert "Traceback" not in error_log.read()
 
 
 if __name__ == "__main__":

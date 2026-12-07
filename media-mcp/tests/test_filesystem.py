@@ -27,9 +27,7 @@ def test_no_roots_fails_closed(tmp_path: Path) -> None:
         service.get_file_info("family", "photo.jpg")
 
 
-def test_read_file_metadata(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_read_file_metadata(service: MediaFileService, tmp_path: Path) -> None:
     media_file = tmp_path / "media" / "photo.jpg"
     media_file.write_bytes(b"image-data")
 
@@ -49,25 +47,14 @@ def test_checksum_is_sha256(service: MediaFileService, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "path",
-    [
-        "../outside.txt",
-        "nested/../../outside.txt",
-        r"C:\Windows\win.ini",
-        r"\\server\share\file",
-        "/etc/passwd",
-    ],
+    "path", ["../outside.txt", "nested/../../outside.txt", r"C:\Windows\win.ini", r"\\server\share\file", "/etc/passwd"]
 )
-def test_rejects_absolute_and_traversal_paths(
-    service: MediaFileService, path: str
-) -> None:
+def test_rejects_absolute_and_traversal_paths(service: MediaFileService, path: str) -> None:
     with pytest.raises(InvalidMediaPath):
         service.get_file_info("family", path)
 
 
-def test_inventory_writes_separate_records_and_skips_no_media(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_inventory_writes_separate_records_and_skips_no_media(service: MediaFileService, tmp_path: Path) -> None:
     media_root = tmp_path / "media"
     (media_root / "photo.jpg").write_bytes(b"photo")
     excluded = media_root / "excluded"
@@ -86,19 +73,14 @@ def test_inventory_writes_separate_records_and_skips_no_media(
     assert (media_root / "photo.jpg").read_bytes() == b"photo"
 
 
-def test_inventory_does_not_overwrite_existing_record(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_inventory_does_not_overwrite_existing_record(service: MediaFileService, tmp_path: Path) -> None:
     source = tmp_path / "media" / "photo.jpg"
     source.write_bytes(b"first")
     record = tmp_path / "catalog" / "family" / "photo.jpg.json"
     record.parent.mkdir(parents=True)
     record.write_text("keep", encoding="utf-8")
 
-    assert service.create_inventory("family") == {
-        "created": 0,
-        "skipped_existing": 1,
-    }
+    assert service.create_inventory("family") == {"created": 0, "skipped_existing": 1}
     assert record.read_text(encoding="utf-8") == "keep"
 
 
@@ -111,69 +93,49 @@ def test_catalog_cannot_overlap_media_root(tmp_path: Path) -> None:
         service.create_inventory("family")
 
 
-def test_reparse_points_are_rejected_on_windows_too(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        Path,
-        "lstat",
-        lambda self: SimpleNamespace(st_file_attributes=0x400),
-    )
+def test_reparse_points_are_rejected_on_windows_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "lstat", lambda self: SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400))
     monkeypatch.setattr(Path, "is_symlink", lambda self: False)
-    monkeypatch.setattr(
-        stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400, raising=False
-    )
+    monkeypatch.setattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400, raising=False)
 
     assert paths.is_link_or_reparse_point(Path("junction"))
 
 
-def test_rejects_symlinked_file(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_rejects_symlinked_file(service: MediaFileService, tmp_path: Path) -> None:
     outside = tmp_path / "outside.txt"
     outside.write_text("private", encoding="utf-8")
     link = tmp_path / "media" / "linked.txt"
     try:
         link.symlink_to(outside)
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Symlink creation is not available.")
 
     with pytest.raises(InvalidMediaPath, match="Links"):
         service.get_file_info("family", "linked.txt")
 
 
-def test_rename_stays_in_same_directory(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_rename_stays_in_same_directory(service: MediaFileService, tmp_path: Path) -> None:
     source = tmp_path / "media" / "before.jpg"
     source.write_bytes(b"photo")
 
-    assert service.rename_media_file("family", "before.jpg", "after.jpg") == (
-        "after.jpg"
-    )
+    assert service.rename_media_file("family", "before.jpg", "after.jpg") == ("after.jpg")
     assert not source.exists()
     assert (tmp_path / "media" / "after.jpg").read_bytes() == b"photo"
 
 
-def test_move_stays_in_same_root_and_requires_existing_directory(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_move_stays_in_same_root_and_requires_existing_directory(service: MediaFileService, tmp_path: Path) -> None:
     media_root = tmp_path / "media"
     target = media_root / "album"
     target.mkdir()
     source = media_root / "photo.jpg"
     source.write_bytes(b"photo")
 
-    assert service.move_media_file("family", "photo.jpg", "album/photo.jpg") == (
-        "album/photo.jpg"
-    )
+    assert service.move_media_file("family", "photo.jpg", "album/photo.jpg") == ("album/photo.jpg")
     assert not source.exists()
     assert (target / "photo.jpg").read_bytes() == b"photo"
 
 
-def test_rename_rejects_different_directory(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_rename_rejects_different_directory(service: MediaFileService, tmp_path: Path) -> None:
     media_root = tmp_path / "media"
     (media_root / "album").mkdir()
     (media_root / "photo.jpg").write_bytes(b"photo")
@@ -182,9 +144,7 @@ def test_rename_rejects_different_directory(
         service.rename_media_file("family", "photo.jpg", "album/photo.jpg")
 
 
-def test_move_rejects_overwrite(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_move_rejects_overwrite(service: MediaFileService, tmp_path: Path) -> None:
     media_root = tmp_path / "media"
     (media_root / "album").mkdir()
     (media_root / "photo.jpg").write_bytes(b"source")
@@ -197,24 +157,20 @@ def test_move_rejects_overwrite(
     assert (media_root / "album" / "photo.jpg").read_bytes() == b"target"
 
 
-def test_rename_rejects_same_source_and_destination(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_rename_rejects_same_source_and_destination(service: MediaFileService, tmp_path: Path) -> None:
     (tmp_path / "media" / "photo.jpg").write_bytes(b"photo")
 
     with pytest.raises(InvalidMediaPath, match="must be different"):
         service.rename_media_file("family", "photo.jpg", "photo.jpg")
 
 
-def test_rejects_symlinked_directory_during_inventory(
-    service: MediaFileService, tmp_path: Path
-) -> None:
+def test_rejects_symlinked_directory_during_inventory(service: MediaFileService, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "photo.jpg").write_bytes(b"private")
     try:
         (tmp_path / "media" / "linked").symlink_to(outside, target_is_directory=True)
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Symlink creation is not available.")
 
     with pytest.raises(InvalidMediaPath, match="Links"):
@@ -222,7 +178,7 @@ def test_rejects_symlinked_directory_during_inventory(
 
 
 def test_read_only_index_traversal_and_ancestor_eligibility(
-    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "media"
     (root / "extensionless").write_bytes(b"x")
@@ -242,7 +198,7 @@ def test_read_only_index_traversal_and_ancestor_eligibility(
 
 @pytest.mark.parametrize("failure", ["link", "permission", "disappearance", "reparse"])
 def test_index_reports_incomplete_paths_and_continues(
-    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     root = tmp_path / "media"
     (root / "good").write_bytes(b"x")
@@ -252,21 +208,26 @@ def test_index_reports_incomplete_paths_and_continues(
         (root / "unsafe").symlink_to(tmp_path, target_is_directory=True)
     elif failure == "permission":
         original_scandir = filesystem.os.scandir
+
         def scandir(path: Path):
             if Path(path).name == "bad":
                 raise PermissionError("simulated")
             return original_scandir(path)
+
         monkeypatch.setattr(filesystem.os, "scandir", scandir)
     elif failure == "disappearance":
-        original_info = service.index_file_info
-        def info(root_id: str, path: str):
-            if path == "bad/file":
+        original_lstat = service._lstat_entry
+
+        def lstat_entry(entry):
+            if entry.name == "file":
                 raise FileNotFoundError("simulated")
-            return original_info(root_id, path)
-        monkeypatch.setattr(service, "index_file_info", info)
+            return original_lstat(entry)
+
+        monkeypatch.setattr(service, "_lstat_entry", lstat_entry)
     else:
-        original_check = paths.is_link_or_reparse_point
-        monkeypatch.setattr(paths, "is_link_or_reparse_point", lambda path: path.name == "bad" or original_check(path))
+        bad_inode = (root / "bad").lstat().st_ino
+        original_check = filesystem.is_link_or_reparse_stat
+        monkeypatch.setattr(filesystem, "is_link_or_reparse_stat", lambda result: result.st_ino == bad_inode or original_check(result))
     observations = list(service.walk_index("family"))
     assert "good" in {item.relative_path for item in observations if isinstance(item, FileMetadata)}
     errors = [item for item in observations if isinstance(item, IndexDiagnostic)]
@@ -318,3 +279,21 @@ def test_subtree_walk_rejects_link_in_start_path(service: MediaFileService, tmp_
     assert files == []
     assert [(error.relative_path, error.code) for error in errors] == [("linked", "incomplete")]
     assert all(str(tmp_path) not in error.message for error in errors)
+
+
+def test_unlistable_excluded_directory_is_skipped_silently(
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "media"
+    (root / "excluded").mkdir()
+    (root / "excluded" / "no_media.json").write_text("{}")
+    (root / "good").write_bytes(b"x")
+    original_scandir = filesystem.os.scandir
+
+    def scandir(path: Path):
+        if Path(path).name == "excluded":
+            raise PermissionError("simulated")
+        return original_scandir(path)
+
+    monkeypatch.setattr(filesystem.os, "scandir", scandir)
+    assert _walk(service, "") == (["good"], [])

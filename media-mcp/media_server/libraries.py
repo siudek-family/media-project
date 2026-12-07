@@ -16,9 +16,7 @@ class Libraries:
     __slots__ = ("_libraries",)
 
     def __init__(self, libraries: Mapping[str, Path]) -> None:
-        self._libraries: Mapping[str, Path] = MappingProxyType(
-            {root_id: Path(root_path) for root_id, root_path in libraries.items()}
-        )
+        self._libraries: Mapping[str, Path] = MappingProxyType({root_id: Path(root_path) for root_id, root_path in libraries.items()})
 
     def __setattr__(self, name: str, value: object) -> None:
         if hasattr(self, "_libraries"):
@@ -39,29 +37,20 @@ class Libraries:
     def resolve(self, root_id: str) -> Path:
         """Resolve and validate one configured media root."""
         if not self._libraries:
-            raise MediaConfigurationError(
-                "No media roots are configured. Add an absolute path to "
-                "MEDIA_ROOTS in media_server/config.py."
-            )
+            raise MediaConfigurationError("No media roots are configured. Add an absolute path to MEDIA_ROOTS in media_server/config.py.")
         if root_id not in self._libraries:
             raise MediaConfigurationError(f"Unknown media root: {root_id}")
 
         root = self._libraries[root_id]
         if not root.is_absolute():
-            raise MediaConfigurationError(
-                f"Configured media root '{root_id}' must be an absolute path."
-            )
+            raise MediaConfigurationError(f"Configured media root '{root_id}' must be an absolute path.")
         reject_link_components(root)
         try:
             resolved_root = root.resolve(strict=True)
         except OSError as error:
-            raise MediaConfigurationError(
-                f"Configured media root '{root_id}' is unavailable: {error}"
-            ) from error
+            raise MediaConfigurationError(f"Configured media root '{root_id}' is unavailable: {error}") from error
         if not resolved_root.is_dir():
-            raise MediaConfigurationError(
-                f"Configured media root '{root_id}' is not a directory."
-            )
+            raise MediaConfigurationError(f"Configured media root '{root_id}' is not a directory.")
         return resolved_root
 
     def validate(self) -> None:

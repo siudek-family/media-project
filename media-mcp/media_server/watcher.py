@@ -67,7 +67,7 @@ class RootEventHandler(FileSystemEventHandler):
             return ""
         if not decoded.startswith(self.root + os.sep):
             return None
-        return PurePath(decoded[len(self.root) + 1:]).as_posix()
+        return PurePath(decoded[len(self.root) + 1 :]).as_posix()
 
     def dispatch(self, event: FileSystemEvent) -> None:
         if event.event_type == EVENT_TYPE_EVENTS_LOST:
@@ -119,7 +119,7 @@ class MediaWatcher:
                 except KeyError:
                     pass
             self._watches[root_id] = self._observer.schedule(
-                RootEventHandler(root_id, root, self._sink), str(root), recursive=True, follow_symlink=False,
+                RootEventHandler(root_id, root, self._sink), str(root), recursive=True, follow_symlink=False
             )
 
     def stop(self) -> None:

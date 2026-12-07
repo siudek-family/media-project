@@ -46,8 +46,14 @@ class NotificationsLost:
 class IndexCoordinator:
     """The worker thread is the only writer of the view; notifications and mutations reach it through one queue."""
 
-    def __init__(self, service: MediaFileService, configuration: IndexConfiguration, batch_size: int = 128,
-                 debounce_seconds: float = 0.5, debounce_cap_seconds: float = 2.0) -> None:
+    def __init__(
+        self,
+        service: MediaFileService,
+        configuration: IndexConfiguration,
+        batch_size: int = 128,
+        debounce_seconds: float = 0.5,
+        debounce_cap_seconds: float = 2.0,
+    ) -> None:
         if batch_size < 1:
             raise ValueError("Index batch size must be positive.")
         self.service = service
@@ -163,10 +169,16 @@ class IndexCoordinator:
     def _lost(self, item: NotificationsLost) -> None:
         if item.subscription_ended:
             logger.warning("Live change notifications for %s ended; relying on periodic reconciliation", item.root_id)
-            self.view.notifications(item.root_id, False, IndexDiagnostic(
-                item.root_id, ".", "notifications_unavailable",
-                "Live change notifications ended; changes are picked up by periodic reconciliation.",
-            ))
+            self.view.notifications(
+                item.root_id,
+                False,
+                IndexDiagnostic(
+                    item.root_id,
+                    ".",
+                    "notifications_unavailable",
+                    "Live change notifications ended; changes are picked up by periodic reconciliation.",
+                ),
+            )
         self.request_reconciliation(item.root_id)
 
     def _invalidate(self, root_id: str, path: str, *, subtree: bool = False) -> int:
@@ -194,19 +206,21 @@ class IndexCoordinator:
         try:
             record = self.service.index_file_info(command.root_id, command.destination)
             self.view.publish(command.root_id, () if record is None else (record,), (command.source,))
-        except (OSError, MediaAccessError):
+        except OSError, MediaAccessError:
             logger.exception("Index mutation %s/%s -> %s failed", command.root_id, command.source, command.destination)
             self._mutation_failures[command.root_id] = self._epoch
             self._error(command.root_id, "mutation_failed", "Filesystem operation completed, but indexing failed.", command.destination)
             self.request_reconciliation(command.root_id)
-            command.result.set_exception(IndexMutationError(
-                "Filesystem operation succeeded but indexing failed. The file remains at the destination; "
-                "reconciliation will retry indexing. Do not blindly retry the filesystem operation."
-            ))
+            command.result.set_exception(
+                IndexMutationError(
+                    "Filesystem operation succeeded but indexing failed. The file remains at the destination; "
+                    "reconciliation will retry indexing. Do not blindly retry the filesystem operation."
+                )
+            )
         except Exception:
-            command.result.set_exception(IndexMutationError(
-                "Filesystem operation succeeded but indexing failed: index worker failed. Do not blindly retry."
-            ))
+            command.result.set_exception(
+                IndexMutationError("Filesystem operation succeeded but indexing failed: index worker failed. Do not blindly retry.")
+            )
             raise
         else:
             command.result.set_result(None)
@@ -236,7 +250,7 @@ class IndexCoordinator:
             self._invalidate(root_id, path)
             try:
                 record = self.service.index_file_info(root_id, path)
-            except (FileNotFoundError, NotADirectoryError):
+            except FileNotFoundError, NotADirectoryError:
                 record = None
             except InvalidMediaPath:
                 # Not a regular file (for example now a directory) or unsafe: never indexed as this path.
@@ -286,10 +300,16 @@ class IndexCoordinator:
                 self.watcher.watch(root_id, self.service.resolve_index_root(root_id))
             except (OSError, MediaAccessError) as error:
                 logger.warning("Live change notifications for %s are unavailable: %s", root_id, error)
-                self.view.notifications(root_id, False, IndexDiagnostic(
-                    root_id, ".", "notifications_unavailable",
-                    "Live change notifications are unavailable; changes are picked up by periodic reconciliation.",
-                ))
+                self.view.notifications(
+                    root_id,
+                    False,
+                    IndexDiagnostic(
+                        root_id,
+                        ".",
+                        "notifications_unavailable",
+                        "Live change notifications are unavailable; changes are picked up by periodic reconciliation.",
+                    ),
+                )
             else:
                 self.view.notifications(root_id, True)
 
@@ -305,7 +325,7 @@ class IndexCoordinator:
         for start in range(0, len(stale), self.batch_size):
             if not self._checkpoint() or self._mutation_failures.get(root_id, 0) > epoch:
                 return False
-            removed = tuple(path for path in stale[start:start + self.batch_size] if not self._protected(root_id, path, epoch))
+            removed = tuple(path for path in stale[start : start + self.batch_size] if not self._protected(root_id, path, epoch))
             if removed:
                 self.view.publish(root_id, removed=removed)
         return not self._stop.is_set()
@@ -348,9 +368,9 @@ class IndexCoordinator:
                 return
             if errors:
                 if error_count > len(errors):
-                    errors.append(IndexDiagnostic(
-                        root_id, ".", "more_errors", f"{error_count - len(errors)} additional observations failed."
-                    ))
+                    errors.append(
+                        IndexDiagnostic(root_id, ".", "more_errors", f"{error_count - len(errors)} additional observations failed.")
+                    )
                 self.view.activity(root_id, "degraded", errors=tuple(errors))
                 return
             if not self._remove_unseen(root_id, "", seen, epoch):
@@ -358,7 +378,7 @@ class IndexCoordinator:
             timestamp = datetime.now(timezone.utc).isoformat()
             self.view.activity(root_id, "ready", verified=True, timestamp=timestamp)
             self._mutation_failures.pop(root_id, None)
-        except (OSError, MediaAccessError):
+        except OSError, MediaAccessError:
             logger.exception("Index reconciliation for %s failed", root_id)
             self._error(root_id, "reconciliation_failed", "Index reconciliation failed; it will retry.")
         finally:
@@ -426,8 +446,8 @@ class IndexCoordinator:
                 pending = [item for item in self._commands if isinstance(item, MutationCommand)]
                 self._commands.clear()
             for command in pending:
-                command.result.set_exception(IndexMutationError(
-                    "Filesystem operation succeeded but indexing failed: index worker stopped. Do not blindly retry."
-                ))
+                command.result.set_exception(
+                    IndexMutationError("Filesystem operation succeeded but indexing failed: index worker stopped. Do not blindly retry.")
+                )
             self.watcher.stop()
             self._started.set()

@@ -19,8 +19,14 @@ def extension_counts(view: IndexView, root_id: str = "family") -> dict[str, tupl
 def test_new_root_is_scanning_unverified_and_empty() -> None:
     view = IndexView(["family"])
     assert view.status("family") == {
-        "root_id": "family", "record_count": 0, "revision": 0, "state": "scanning", "verified": False,
-        "live_notifications": False, "last_successful_reconciliation_at": None, "errors": [],
+        "root_id": "family",
+        "record_count": 0,
+        "revision": 0,
+        "state": "scanning",
+        "verified": False,
+        "live_notifications": False,
+        "last_successful_reconciliation_at": None,
+        "errors": [],
     }
     with pytest.raises(MediaConfigurationError, match="Unknown media root"):
         view.status("other")
@@ -152,8 +158,12 @@ def test_stats_of_a_verified_root() -> None:
         **view.status("family"),
         "total": {"files": 4, "bytes": 135},
         "media": {"files": 3, "bytes": 130},
-        "by_kind": {"image": {"files": 2, "bytes": 30}, "video": {"files": 1, "bytes": 100},
-                    "audio": {"files": 0, "bytes": 0}, "other": {"files": 1, "bytes": 5}},
+        "by_kind": {
+            "image": {"files": 2, "bytes": 30},
+            "video": {"files": 1, "bytes": 100},
+            "audio": {"files": 0, "bytes": 0},
+            "other": {"files": 1, "bytes": 5},
+        },
         "by_extension": [
             {"extension": ".jpg", "kind": "image", "files": 2, "bytes": 30},
             {"extension": ".json", "kind": "other", "files": 1, "bytes": 5},

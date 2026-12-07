@@ -4,8 +4,10 @@ usage: python drive.py <pkg_dir> happy|startup
 """
 import asyncio
 import json
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 from mcp.client.session import ClientSession
@@ -27,14 +29,29 @@ async def call(session: ClientSession, name: str, **args: object) -> str:
     return text
 
 
+def dated_png(path: Path, date: str | None) -> None:
+    """A 1x1 PNG, with EXIF DateTimeOriginal written by exiftool when date is given."""
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+    header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + header + chunk(b"IDAT", zlib.compress(b"\x00\x80")) + chunk(b"IEND", b""))
+    if date:
+        subprocess.run(["exiftool", "-q", "-q", "-overwrite_original", f"-EXIF:DateTimeOriginal={date}", str(path)], check=True)
+
+
 async def happy(pkg: Path, sb: Path) -> None:
-    for d in ["media/alpha/sub", "media/zeta", "catalog"]:
+    for d in ["media/alpha/sub", "media/zeta", "media/dated/2020/05", "catalog"]:
         (sb / d).mkdir(parents=True, exist_ok=True)
     (sb / "media/alpha/photo.jpg").write_bytes(b"image-data")
     (sb / "media/zeta/clip.mp4").write_bytes(b"video")
+    # rename candidates: one to name, one misplaced, one already normalized, one without a date
+    dated_png(sb / "media/dated/2020/05/IMG_1.PNG", "2020:05:12 14:30:15")
+    dated_png(sb / "media/dated/2020/05/IMG_2.png", "2019:03:02 10:00:00")
+    dated_png(sb / "media/dated/2020/05/20200501-000000.done.png", "2020:05:01 00:00:00")
+    dated_png(sb / "media/dated/2020/05/nodate.png", None)
     write_config(pkg, {
         # zeta first on purpose: listing must still be sorted
-        "media_roots": {"zeta": str(sb / "media/zeta"), "alpha": str(sb / "media/alpha")},
+        "media_roots": {"zeta": str(sb / "media/zeta"), "alpha": str(sb / "media/alpha"), "dated": str(sb / "media/dated")},
         "catalog_root": str(sb / "catalog"),
         # A long interval: after the first pass, index changes can only come from live notifications.
         "index": {"reconcile_interval_seconds": 3600},
@@ -66,7 +83,23 @@ async def happy(pkg: Path, sb: Path) -> None:
                     break
                 await asyncio.sleep(0.1)
             await call(session, "get_media_stats", root_id="alpha")
+            # rename candidates: wait for the first computation after the verified pass
+            for _ in range(100):
+                text = (await session.call_tool("get_rename_candidates", {"root_id": "dated"})).content[0].text
+                if json.loads(text).get("current"):
+                    break
+                await asyncio.sleep(0.1)
+            await call(session, "get_rename_candidates", root_id="dated")
+            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/IMG_1.PNG",
+                       destination_path="2020/05/20200512-143015.IMG_1.png")
+            for _ in range(100):
+                candidates = json.loads((await session.call_tool("get_rename_candidates", {"root_id": "dated"})).content[0].text)
+                if candidates.get("current") and not candidates.get("rename_candidates"):
+                    break
+                await asyncio.sleep(0.1)
+            await call(session, "get_rename_candidates", root_id="dated")
             # probes
+            await call(session, "get_rename_candidates", root_id="nope")
             await call(session, "get_media_stats", root_id="nope")
             await call(session, "get_file_info", root_id="alpha", relative_path="../zeta/clip.mp4")
             await call(session, "move_media_file", root_id="alpha", source_path="sub/renamed.jpg", destination_path="/etc/x.jpg")
@@ -100,6 +133,7 @@ def startup(pkg: Path, sb: Path) -> None:
                               "index": {"database_path": str(sb / "state/db.sqlite3")}},
         "bad-interval": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
                          "index": {"reconcile_interval_seconds": 0}},
+        "bad-timezone": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat, "timezone": "Mars/Olympus"},
     }
     for name, data in cases.items():
         write_config(pkg, data)

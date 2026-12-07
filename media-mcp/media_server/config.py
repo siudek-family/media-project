@@ -4,6 +4,7 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
@@ -11,10 +12,9 @@ from media_server.index import IndexConfiguration
 from media_server.libraries import Libraries
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
+DEFAULT_TIMEZONE = "Europe/Warsaw"
 
-type JsonValue = (
-    dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
-)
+type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ class MediaConfiguration:
     libraries: Libraries
     inventory_dir: Path
     index: IndexConfiguration
+    timezone: ZoneInfo = ZoneInfo(DEFAULT_TIMEZONE)
 
 
 def _parse_libraries(raw: JsonValue) -> Libraries:
@@ -36,21 +37,20 @@ def _parse_libraries(raw: JsonValue) -> Libraries:
     libraries: dict[str, Path] = {}
     for root_id, root_path in raw.items():
         if not root_id or not isinstance(root_path, str):
-            raise MediaConfigurationError(
-                "Each media root must have a non-empty string identifier "
-                "and a string path."
-            )
+            raise MediaConfigurationError("Each media root must have a non-empty string identifier and a string path.")
         libraries[root_id] = Path(root_path)
     return Libraries(libraries)
 
 
 def parse_media_configuration(data: object) -> MediaConfiguration:
     """Validate the configuration structure and map its paths."""
-    if not isinstance(data, dict) or not {"media_roots", "catalog_root"} <= set(data) or set(data) - {
-        "media_roots", "catalog_root", "index"
-    }:
+    if (
+        not isinstance(data, dict)
+        or not {"media_roots", "catalog_root"} <= set(data)
+        or set(data) - {"media_roots", "catalog_root", "index", "timezone"}
+    ):
         raise MediaConfigurationError(
-            "Configuration must contain exactly 'media_roots' and 'catalog_root', with optional 'index'."
+            "Configuration must contain exactly 'media_roots' and 'catalog_root', with optional 'index' and 'timezone'."
         )
 
     libraries = _parse_libraries(data["media_roots"])
@@ -69,7 +69,18 @@ def parse_media_configuration(data: object) -> MediaConfiguration:
         seconds = float(interval)
     except OverflowError as error:
         raise MediaConfigurationError("'index.reconcile_interval_seconds' must be a positive finite number.") from error
-    return MediaConfiguration(libraries, Path(inventory_path), IndexConfiguration(seconds))
+    zone = _parse_timezone(data.get("timezone", DEFAULT_TIMEZONE))
+    return MediaConfiguration(libraries, Path(inventory_path), IndexConfiguration(seconds), zone)
+
+
+def _parse_timezone(raw: JsonValue) -> ZoneInfo:
+    """Map the optional 'timezone' IANA name used to express UTC capture times as local time."""
+    if not isinstance(raw, str) or not raw:
+        raise MediaConfigurationError("'timezone' must be a non-empty IANA time zone name such as 'Europe/Warsaw'.")
+    try:
+        return ZoneInfo(raw)
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise MediaConfigurationError(f"'timezone' names an unknown time zone: {raw!r}.") from error
 
 
 def load_media_configuration(config_path: Path = CONFIG_PATH) -> MediaConfiguration:
@@ -78,13 +89,9 @@ def load_media_configuration(config_path: Path = CONFIG_PATH) -> MediaConfigurat
         with config_path.open(encoding="utf-8") as config_file:
             data: object = json.load(config_file)
     except OSError as error:
-        raise MediaConfigurationError(
-            f"Cannot read media server configuration at {config_path}: {error}"
-        ) from error
+        raise MediaConfigurationError(f"Cannot read media server configuration at {config_path}: {error}") from error
     except json.JSONDecodeError as error:
-        raise MediaConfigurationError(
-            f"Invalid JSON in media server configuration at {config_path}: {error}"
-        ) from error
+        raise MediaConfigurationError(f"Invalid JSON in media server configuration at {config_path}: {error}") from error
 
     return parse_media_configuration(data)
 
@@ -95,4 +102,5 @@ def load_media_service(config_path: Path = CONFIG_PATH) -> MediaFileService:
     service = MediaFileService(config.libraries, config.inventory_dir)
     service.validate_configuration()
     service.index_configuration = config.index
+    service.timezone = config.timezone
     return service

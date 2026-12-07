@@ -10,6 +10,11 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/app/.venv
 
+# exiftool reads embedded capture dates for rename candidates.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libimage-exiftool-perl \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --gid 1000 media && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin media
 
 WORKDIR /app
