@@ -1,25 +1,49 @@
-"""Rename candidates: path selection, capture date choice from exiftool tags, proposed names and bounded lists.
+"""Rename candidates: path zones, capture date choice from exiftool tags, normalized names and bounded lists.
 
-Pure functions only: no filesystem access and no exiftool process. The caller supplies sorted index paths and a
-lookup that returns capture dates for a batch of candidates.
+Pure functions only: no filesystem access and no exiftool process. The caller supplies sorted index paths and a lookup
+that returns capture dates for a batch of candidates; `required_name` gets the live data it needs through callbacks.
 """
 
 from __future__ import annotations
 
 import bisect
 import re
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
+from typing import Literal
 from zoneinfo import ZoneInfo
+
+from media_server.errors import NamingRuleViolation
 
 LIST_LIMIT = 10
 LOOKUP_BATCH = 20
 
-_CANDIDATE_PATH = re.compile(r"(\d{4})/(0[1-9]|1[0-2])/([^/]+)")
-_NORMALIZED_NAME = re.compile(r"\d{8}-\d{6}(?:-\d+)?\.")
+# Dated zones (design D1): directly in a root-level yyyy/MM folder, or directly in one event folder below it.
+_DATED_PATH = re.compile(r"(\d{4})/(0[1-9]|1[0-2])/(?:([^/]+)/)?([^/]+)")
+# Reserved zone: directly in a root-level year folder, or deeper than an event folder. No naming rule yet.
+_RESERVED_PATH = re.compile(r"\d{4}/[^/]+|\d{4}/(?:0[1-9]|1[0-2])/[^/]+/[^/]+/.+")
+_DATE_PREFIX = re.compile(r"(\d{8})-(\d{6})(?:-\d+)?\.")
 _DATE_VALUE = re.compile(r"(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?")
+_WHITESPACE = re.compile(r"\s+")
+
+Zone = Literal["month", "event", "reserved", "free"]
+
+
+def _cp1252_bytes() -> dict[str, int]:
+    """Character to byte for Windows-1252, with its five undefined bytes mapped from the C1 controls of equal value."""
+    table: dict[str, int] = {}
+    for value in range(256):
+        try:
+            table[bytes([value]).decode("cp1252")] = value
+        except UnicodeDecodeError:
+            table[chr(value)] = value
+    return table
+
+
+_CP1252_BYTES = _cp1252_bytes()
 
 # Spec order: primary tags first, the rest only as fallbacks. Keys are exiftool -G1 "group:tag" names (design D3);
 # the boolean marks tags stored in UTC that are converted to the configured time zone.
@@ -39,8 +63,44 @@ _TAG_PRIORITY: tuple[tuple[re.Pattern[str], bool], ...] = tuple(
 
 
 @dataclass(frozen=True)
+class Location:
+    """Where a root-relative path sits in the dated library (design D1)."""
+
+    zone: Zone
+    year: int = 0
+    month: int = 0
+    folder: str = ""
+    name: str = ""
+
+    @property
+    def allowed_months(self) -> tuple[tuple[int, int], ...]:
+        """(year, month) pairs a capture date may fall in: the folder's month, and in an event folder also the next one."""
+        if self.zone == "month":
+            return ((self.year, self.month),)
+        if self.zone == "event":
+            following = (self.year + 1, 1) if self.month == 12 else (self.year, self.month + 1)
+            return ((self.year, self.month), following)
+        return ()
+
+    def allows(self, moment: datetime) -> bool:
+        return (moment.year, moment.month) in self.allowed_months
+
+
+def locate(relative_path: str) -> Location:
+    """The zone of a root-relative path: month, event, reserved (no rule yet) or free (no naming rule)."""
+    match = _DATED_PATH.fullmatch(relative_path)
+    if match is not None:
+        zone: Zone = "event" if match.group(3) is not None else "month"
+        folder = relative_path.rsplit("/", 1)[0]
+        return Location(zone, int(match.group(1)), int(match.group(2)), folder, match.group(4))
+    if _RESERVED_PATH.fullmatch(relative_path):
+        return Location("reserved")
+    return Location("free")
+
+
+@dataclass(frozen=True)
 class Candidate:
-    """An indexed file directly inside a root-level yyyy/MM folder whose name is not yet normalized."""
+    """An indexed file in a dated zone (a yyyy/MM folder or an event folder below it) whose name has no date prefix."""
 
     relative_path: str
     year: int
@@ -48,8 +108,12 @@ class Candidate:
     name: str
 
     @property
+    def location(self) -> Location:
+        return locate(self.relative_path)
+
+    @property
     def folder(self) -> str:
-        return f"{self.year:04d}/{self.month:02d}"
+        return self.relative_path.rsplit("/", 1)[0]
 
 
 @dataclass(frozen=True)
@@ -70,10 +134,19 @@ class RenameProposal:
 
 @dataclass(frozen=True)
 class Misplaced:
+    """A file whose date is not allowed in its folder: month folders name the expected folder, event folders their months."""
+
     relative_path: str
     capture_time: str
-    expected_folder: str
+    expected_folder: str | None
     source_tag: str
+    allowed_months: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class FormatFix:
+    relative_path: str
+    proposed_name: str
 
 
 @dataclass
@@ -82,17 +155,77 @@ class CandidateLists:
     rename_candidates_truncated: bool = False
     misplaced: list[Misplaced] = field(default_factory=list)
     misplaced_truncated: bool = False
+    format_fixes: list[FormatFix] = field(default_factory=list)
+    format_fixes_truncated: bool = False
+    format_fixes_total: int = 0
 
     def copy(self) -> CandidateLists:
-        return replace(self, rename_candidates=list(self.rename_candidates), misplaced=list(self.misplaced))
+        return replace(
+            self, rename_candidates=list(self.rename_candidates), misplaced=list(self.misplaced), format_fixes=list(self.format_fixes)
+        )
+
+
+def split_prefix(name: str) -> tuple[bool, datetime | None, str]:
+    """Whether a name has the date-prefix shape, the prefix's date (None if it is not a real date) and the rest of the name."""
+    match = _DATE_PREFIX.match(name)
+    if match is None:
+        return False, None, name
+    day, clock = match.group(1), match.group(2)
+    try:
+        moment = datetime(int(day[:4]), int(day[4:6]), int(day[6:]), int(clock[:2]), int(clock[2:4]), int(clock[4:]))
+    except ValueError:
+        moment = None
+    return True, moment, name[match.end() :]
+
+
+def prefix_date(name: str) -> datetime | None:
+    """The date in a name's `yyyyMMdd-HHmmss[-N].` prefix, or None without a prefix or for an impossible date."""
+    return split_prefix(name)[1]
 
 
 def candidate(relative_path: str) -> Candidate | None:
     """The rename candidate at an indexed path, or None if its folder or name does not qualify."""
-    match = _CANDIDATE_PATH.fullmatch(relative_path)
-    if match is None or _NORMALIZED_NAME.match(match.group(3)):
+    location = locate(relative_path)
+    if location.zone not in ("month", "event") or split_prefix(location.name)[0]:
         return None
-    return Candidate(relative_path, int(match.group(1)), int(match.group(2)), match.group(3))
+    return Candidate(relative_path, location.year, location.month, location.name)
+
+
+def repair_mojibake(text: str) -> str:
+    """UTF-8 text that was decoded as Windows-1252, decoded correctly; any other text unchanged (design D3)."""
+    try:
+        raw = bytes(_CP1252_BYTES[character] for character in text)
+        repaired = raw.decode("utf-8")
+    except KeyError, UnicodeDecodeError:
+        return text
+    return repaired
+
+
+def normalized_stem(stem: str) -> str:
+    """Repaired, NFC, trimmed, with every run of whitespace replaced by one underscore (design D2)."""
+    text = unicodedata.normalize("NFC", repair_mojibake(stem)).strip()
+    return _WHITESPACE.sub("_", text)
+
+
+def normalized_name(name: str, moment: datetime, taken: set[str]) -> str | None:
+    """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
+
+    `taken` holds case-folded names of the other files in the folder. None when the stem is empty after normalization.
+    """
+    suffix = PurePosixPath(name).suffix
+    stem = normalized_stem(name[: len(name) - len(suffix)])
+    if not stem:
+        return None
+    prefix, rest = f"{moment:%Y%m%d-%H%M%S}", f"{stem}{suffix.lower()}"
+    proposal, counter = f"{prefix}.{rest}", 0
+    while proposal.casefold() in taken:
+        counter += 1
+        proposal = f"{prefix}-{counter}.{rest}"
+    return proposal
+
+
+def month_folder(moment: datetime) -> str:
+    return f"{moment.year:04d}/{moment.month:02d}"
 
 
 def _parse(value: object, utc: bool, zone: ZoneInfo) -> datetime | None:
@@ -128,27 +261,81 @@ def capture_date(tags: Mapping[str, object], zone: ZoneInfo) -> CaptureDate | No
     return None
 
 
-def _name_parts(name: str, time: datetime) -> tuple[str, str]:
-    """The date prefix and the original name with its final extension in lower case."""
-    suffix = PurePosixPath(name).suffix
-    rest = name[: len(name) - len(suffix)] + suffix.lower() if suffix else name
-    return f"{time:%Y%m%d-%H%M%S}", rest
-
-
-def proposed_name(name: str, time: datetime, taken: set[str]) -> str:
-    """The normalized name, with the lowest free -N suffix; `taken` holds case-folded names already in use."""
-    prefix, rest = _name_parts(name, time)
-    proposal, counter = f"{prefix}.{rest}", 0
-    while proposal.casefold() in taken:
-        counter += 1
-        proposal = f"{prefix}-{counter}.{rest}"
-    return proposal
-
-
 def _folder_names(paths: Sequence[str], folder: str) -> set[str]:
     """Case-folded names of files directly inside a folder of a sorted path list (Windows mounts ignore case)."""
     start, end = bisect.bisect_left(paths, folder + "/"), bisect.bisect_left(paths, folder + "0")
     return {path[len(folder) + 1 :].casefold() for path in paths[start:end] if "/" not in path[len(folder) + 1 :]}
+
+
+def _prefixed_original(location: Location) -> tuple[datetime, str] | None:
+    """Prefix date and original part of a prefixed name in a dated zone that can have a normalized name.
+
+    None without a valid prefix date, or when only an extension-less word follows the prefix (`20200501-120000.JPG`,
+    `20200512-230000.README`): such names are left as they are, since the word cannot be told apart from an extension.
+    """
+    prefixed, moment, rest = split_prefix(location.name)
+    if not prefixed or moment is None or "." not in rest:
+        return None
+    return moment, rest
+
+
+def format_fix(location: Location, taken: set[str]) -> str | None:
+    """The normalized name of a prefixed file whose prefix month is allowed, when it differs from the current name.
+
+    `taken` holds case-folded names of the other files in the folder (the file's own name excluded).
+    """
+    parts = _prefixed_original(location)
+    if parts is None or not location.allows(parts[0]):
+        return None
+    name = normalized_name(parts[1], parts[0], taken)
+    return name if name is not None and name != location.name else None
+
+
+type FolderNames = dict[str, set[str]]
+
+
+def _names_of(folders: FolderNames, paths: Sequence[str], folder: str) -> set[str]:
+    """Case-folded names of a folder, built once per run and then extended with the names proposed in it."""
+    names = folders.get(folder)
+    if names is None:
+        names = folders[folder] = _folder_names(paths, folder)
+    return names
+
+
+def find_format_fixes(paths: Sequence[str], limit: int = LIST_LIMIT, folders: FolderNames | None = None) -> CandidateLists:
+    """Format fixes from sorted paths alone, no metadata: the first `limit` in path order and the total count (design D8).
+
+    Each proposed name is added to `folders`, so no two fixes in a folder get the same name; pass the same mapping to
+    `build_lists` so rename proposals avoid them too.
+    """
+    lists = CandidateLists()
+    folders = {} if folders is None else folders
+    for path in paths:
+        location = locate(path)
+        if location.zone not in ("month", "event") or not split_prefix(location.name)[0]:
+            continue
+        names = _names_of(folders, paths, location.folder)
+        own = location.name.casefold()
+        names.discard(own)
+        fixed = format_fix(location, names)
+        names.add(own)
+        if fixed is None:
+            continue
+        names.add(fixed.casefold())
+        lists.format_fixes_total += 1
+        if len(lists.format_fixes) < limit:
+            lists.format_fixes.append(FormatFix(path, fixed))
+        else:
+            lists.format_fixes_truncated = True
+    return lists
+
+
+def _misplaced(path: str, location: Location, moment: datetime, source_tag: str) -> Misplaced:
+    time = moment.isoformat()
+    if location.zone == "event":
+        months = tuple(f"{year:04d}/{month:02d}" for year, month in location.allowed_months)
+        return Misplaced(path, time, None, source_tag, months)
+    return Misplaced(path, time, month_folder(moment), source_tag)
 
 
 def build_lists(
@@ -157,51 +344,129 @@ def build_lists(
     limit: int = LIST_LIMIT,
     batch_size: int = LOOKUP_BATCH,
     progress: Callable[[CandidateLists], None] | None = None,
+    fixes: CandidateLists | None = None,
+    folders: FolderNames | None = None,
 ) -> CandidateLists:
-    """Walk sorted paths, look up capture dates in batches and fill both lists to `limit`.
+    """Walk sorted paths, look up capture dates in batches and fill the candidate and misplaced lists to `limit`.
 
-    A qualifying file beyond `limit` marks its list truncated; the walk stops after the batch in which both lists
-    became truncated. `progress`, if given, receives a copy of the lists after each batch, so callers can show
-    partial results during a long first walk.
+    Format fixes come first, from paths alone (`fixes` with the `folders` names they were computed with, or computed
+    here), and are reported through `progress` before any metadata is read. A qualifying file beyond `limit` marks its
+    list truncated; the walk stops after the batch in which both metadata lists became truncated. A prefixed file whose
+    prefix month is not allowed is misplaced without a lookup. `progress`, if given, receives a copy of the lists after
+    each batch, so callers can show partial results during a long first walk.
     """
-    lists = CandidateLists()
-    taken: dict[str, set[str]] = {}
-    pending: list[Candidate] = []
+    folders = {} if folders is None else folders
+    lists = fixes.copy() if fixes is not None else find_format_fixes(paths, limit, folders)
+    if progress is not None:
+        progress(lists.copy())
+    pending: list[Candidate | Misplaced] = []
 
-    def settle(batch: list[Candidate]) -> None:
-        dates = lookup(batch)
+    def add_misplaced(item: Misplaced) -> None:
+        if len(lists.misplaced) >= limit:
+            lists.misplaced_truncated = True
+        else:
+            lists.misplaced.append(item)
+
+    def settle(batch: list[Candidate | Misplaced]) -> None:
+        to_look_up = [item for item in batch if isinstance(item, Candidate)]
+        dates = lookup(to_look_up) if to_look_up else {}
         for item in batch:
+            if isinstance(item, Misplaced):
+                add_misplaced(item)
+                continue
             date = dates.get(item.relative_path)
             if date is None:
                 continue
-            time = date.time.isoformat()
-            if (date.time.year, date.time.month) == (item.year, item.month):
-                if len(lists.rename_candidates) >= limit:
-                    lists.rename_candidates_truncated = True
-                    continue
-                names = taken.setdefault(item.folder, _folder_names(paths, item.folder))
-                name = proposed_name(item.name, date.time, names)
-                names.add(name.casefold())
-                lists.rename_candidates.append(RenameProposal(item.relative_path, name, time, date.source_tag))
-            else:
-                if len(lists.misplaced) >= limit:
-                    lists.misplaced_truncated = True
-                    continue
-                expected = f"{date.time.year:04d}/{date.time.month:02d}"
-                lists.misplaced.append(Misplaced(item.relative_path, time, expected, date.source_tag))
+            location = item.location
+            if not location.allows(date.time):
+                add_misplaced(_misplaced(item.relative_path, location, date.time, date.source_tag))
+                continue
+            names = _names_of(folders, paths, item.folder)
+            name = normalized_name(item.name, date.time, names)
+            if name is None:
+                continue
+            if len(lists.rename_candidates) >= limit:
+                lists.rename_candidates_truncated = True
+                continue
+            names.add(name.casefold())
+            lists.rename_candidates.append(RenameProposal(item.relative_path, name, date.time.isoformat(), date.source_tag))
         if progress is not None:
             progress(lists.copy())
 
+    looked_up = 0
     for path in paths:
-        item = candidate(path)
-        if item is None:
+        location = locate(path)
+        if location.zone not in ("month", "event"):
             continue
-        pending.append(item)
-        if len(pending) >= batch_size:
+        prefixed, moment, _ = split_prefix(location.name)
+        if prefixed:
+            if moment is not None and not location.allows(moment):
+                pending.append(_misplaced(path, location, moment, "filename"))
+            continue
+        pending.append(Candidate(path, location.year, location.month, location.name))
+        looked_up += 1
+        if looked_up >= batch_size:
             settle(pending)
-            pending = []
+            pending, looked_up = [], 0
             if lists.rename_candidates_truncated and lists.misplaced_truncated:
                 return lists
     if pending:
         settle(pending)
     return lists
+
+
+@dataclass(frozen=True)
+class NameRule:
+    """The names `rename_media_file` accepts for one file: its normalized name, or the same date, stem and extension with
+    any other `-N` suffix that is free in the folder, so proposals of one folder can be applied in any order."""
+
+    expected: str
+    prefix: str
+    rest: str
+    taken: frozenset[str]
+
+    def accepts(self, name: str) -> bool:
+        if name == self.expected:
+            return True
+        match = re.fullmatch(re.escape(self.prefix) + r"-([1-9]\d*)\." + re.escape(self.rest), name)
+        return match is not None and name.casefold() not in self.taken
+
+
+def required_name(relative_path: str, capture: Callable[[], CaptureDate | None], folder_names: Callable[[], set[str]]) -> NameRule | None:
+    """The names `rename_media_file` may give a file (design D4), or None where no naming rule applies.
+
+    `capture` returns the file's capture date and is called only for a name without a date prefix; `folder_names` returns
+    the live names of the file's folder. Raises NamingRuleViolation when the file may not be renamed at all.
+    """
+    location = locate(relative_path)
+    if location.zone == "free":
+        return None
+    if location.zone == "reserved":
+        raise NamingRuleViolation(
+            f"{relative_path} is directly in a year folder or nested below an event folder; no naming rule is defined there yet."
+        )
+    prefixed, moment, original = split_prefix(location.name)
+    if prefixed and moment is None:
+        raise NamingRuleViolation(f"{relative_path} starts with a date prefix that is not a valid date; it has no normalized name.")
+    if prefixed and "." not in original:
+        raise NamingRuleViolation(f"{relative_path} has no extension after its date prefix; such names are left as they are.")
+    if moment is None:
+        date = capture()
+        if date is None:
+            raise NamingRuleViolation(f"{relative_path} has no usable capture date in its metadata; it cannot get a date-based name.")
+        moment = date.time
+    if not location.allows(moment):
+        allowed = ", ".join(f"{year:04d}/{month:02d}" for year, month in location.allowed_months)
+        raise NamingRuleViolation(
+            f"The date of {relative_path} ({moment.isoformat()}) is not allowed in {location.folder} (allowed: {allowed}); "
+            "move the file to the right folder first."
+        )
+    taken = frozenset(name.casefold() for name in folder_names()) - {location.name.casefold()}
+    expected = normalized_name(original, moment, set(taken))
+    if expected is None:
+        raise NamingRuleViolation(f"The name of {relative_path} is empty after normalization; it has no normalized name.")
+    if expected == location.name:
+        raise NamingRuleViolation(f"{relative_path} already has its normalized name.")
+    prefix = f"{moment:%Y%m%d-%H%M%S}"
+    rest = expected[len(prefix) :].split(".", 1)[1]
+    return NameRule(expected, prefix, rest, taken)

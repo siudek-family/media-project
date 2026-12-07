@@ -11,6 +11,7 @@ from media_server.exiftool import ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexView
 from media_server.libraries import Libraries
+from media_server.normalization import candidate
 from media_server.rename_candidates import CandidateWorker, CaptureDateReader
 
 
@@ -147,6 +148,51 @@ def test_missing_exiftool_reports_unavailable(setup) -> None:
     assert "unavailable" in response["error"] and str(root) not in response["error"]
 
 
+def test_format_fixes_survive_missing_exiftool(setup) -> None:
+    root, view, reader, worker = setup
+    reader.unavailable = True
+    _add(root, view, "2020/05/20200501-080000.a b.JPG")
+    _add(root, view, "2020/05/c.jpg")
+    _verify(view)
+    _until(lambda: worker.candidates("family")["state"] == "unavailable")
+    response = worker.candidates("family")
+    assert response["format_fixes"] == [{"relative_path": "2020/05/20200501-080000.a b.JPG", "proposed_name": "20200501-080000.a_b.jpg"}]
+    assert response["format_fixes_total"] == 1 and not response["format_fixes_truncated"]
+
+
+def test_format_fixes_are_returned_during_the_first_walk(setup) -> None:
+    root, view, reader, worker = setup
+    reader.gate = threading.Event()
+    _add(root, view, "2020/05/20200501-080000.a b.jpg")
+    for index in range(25):
+        reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
+        _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
+    _verify(view)
+    _until(lambda: worker.candidates("family")["rename_candidates_truncated"])
+    partial = worker.candidates("family")
+    assert partial["state"] == "computing" and partial["format_fixes_total"] == 1
+    reader.gate.set()
+    _until(lambda: worker.candidates("family")["current"])
+    assert worker.candidates("family")["format_fixes_total"] == 1
+
+
+def test_event_folder_misplaced_entry_has_allowed_months(setup) -> None:
+    root, view, reader, worker = setup
+    (root / "2020" / "05" / "event").mkdir()
+    reader.dates = {"x.jpg": "2020:07:01 08:00:00"}
+    _add(root, view, "2020/05/event/x.jpg")
+    _verify(view)
+    _until(lambda: worker.candidates("family")["current"])
+    assert worker.candidates("family")["misplaced"] == [
+        {
+            "relative_path": "2020/05/event/x.jpg",
+            "capture_time": "2020-07-01T08:00:00",
+            "source_tag": "ExifIFD:DateTimeOriginal",
+            "allowed_months": ("2020/05", "2020/06"),
+        }
+    ]
+
+
 def test_unknown_root_is_rejected(setup) -> None:
     *_, worker = setup
     with pytest.raises(MediaConfigurationError, match="Unknown media root"):
@@ -157,3 +203,75 @@ def test_stop_ends_the_thread(setup) -> None:
     *_, worker = setup
     worker.stop()
     assert not worker._thread.is_alive()
+
+
+# Single-file capture date lookup for the rename check
+
+
+def _reader(tmp_path: Path) -> tuple[Path, MediaFileService, FakeReader, CaptureDateReader]:
+    root = tmp_path / "media"
+    (root / "2020" / "05").mkdir(parents=True)
+    service = MediaFileService(Libraries({"family": root}), tmp_path / "catalog")
+    fake = FakeReader()
+    return root, service, fake, CaptureDateReader(service, fake, ZoneInfo("Europe/Warsaw"))
+
+
+def test_capture_date_of_reads_once_and_fills_the_cache(tmp_path: Path) -> None:
+    root, _, fake, reader = _reader(tmp_path)
+    (root / "2020/05/a.jpg").write_bytes(b"x")
+    fake.dates = {"a.jpg": "2020:05:01 08:00:00"}
+    assert reader.capture_date_of("family", "2020/05/a.jpg").time.isoformat() == "2020-05-01T08:00:00"
+    assert reader.capture_date_of("family", "2020/05/a.jpg").source_tag == "ExifIFD:DateTimeOriginal"
+    assert fake.reads == ["a.jpg"] and reader.cached("family", "2020/05/a.jpg")
+
+
+def test_capture_date_of_uses_an_entry_cached_by_the_list_walk(tmp_path: Path) -> None:
+    root, service, fake, reader = _reader(tmp_path)
+    (root / "2020/05/a.jpg").write_bytes(b"x")
+    fake.dates = {"a.jpg": "2020:05:01 08:00:00"}
+    indexed = service.index_file_info("family", "2020/05/a.jpg")
+    assert indexed is not None
+    reader.lookup("family", [candidate("2020/05/a.jpg")], {"2020/05/a.jpg": indexed})
+    fake.unavailable = True
+    assert reader.capture_date_of("family", "2020/05/a.jpg") is not None
+    assert fake.reads == ["a.jpg"]
+
+
+def test_capture_date_of_rereads_a_changed_file(tmp_path: Path) -> None:
+    root, _, fake, reader = _reader(tmp_path)
+    (root / "2020/05/a.jpg").write_bytes(b"x")
+    fake.dates = {"a.jpg": "2020:05:01 08:00:00"}
+    reader.capture_date_of("family", "2020/05/a.jpg")
+    (root / "2020/05/a.jpg").write_bytes(b"xy")
+    fake.dates = {"a.jpg": "2020:05:02 08:00:00"}
+    assert reader.capture_date_of("family", "2020/05/a.jpg").time.day == 2
+    assert fake.reads == ["a.jpg", "a.jpg"]
+
+
+def test_capture_date_of_without_usable_date_or_exiftool(tmp_path: Path) -> None:
+    root, _, fake, reader = _reader(tmp_path)
+    (root / "2020/05/a.jpg").write_bytes(b"x")
+    assert reader.capture_date_of("family", "2020/05/a.jpg") is None
+    (root / "2020/05/b.jpg").write_bytes(b"x")
+    fake.unavailable = True
+    with pytest.raises(ExiftoolUnavailable):
+        reader.capture_date_of("family", "2020/05/b.jpg")
+
+
+def test_live_and_index_records_format_modified_at_identically(tmp_path: Path) -> None:
+    root, service, _, _ = _reader(tmp_path)
+    (root / "2020/05/a.jpg").write_bytes(b"x")
+    walked = [item for item in service.walk_index("family") if isinstance(item, FileMetadata)]
+    live = FileMetadata(**service.get_file_info("family", "2020/05/a.jpg"))
+    assert walked == [live] == [service.index_file_info("family", "2020/05/a.jpg")]
+
+
+def test_failing_format_fix_pass_reports_unavailable_and_keeps_the_worker(setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    from media_server import rename_candidates
+
+    root, view, reader, worker = setup
+    monkeypatch.setattr(rename_candidates, "find_format_fixes", lambda *args, **kwargs: 1 / 0)
+    _add(root, view, "2020/05/a.jpg")
+    _verify(view)
+    _until(lambda: worker.candidates("family")["state"] == "unavailable")
+    assert worker._thread.is_alive() and "failed" in worker.candidates("family")["error"]

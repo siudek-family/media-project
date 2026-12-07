@@ -11,3 +11,7 @@ class InvalidMediaPath(MediaAccessError):
 
 class MediaConfigurationError(MediaAccessError):
     """Raised when a media root has not been configured correctly."""
+
+
+class NamingRuleViolation(InvalidMediaPath):
+    """Raised when a rename in the dated library does not apply the file's normalized name."""

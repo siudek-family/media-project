@@ -3,19 +3,128 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from media_server.errors import NamingRuleViolation
 from media_server.normalization import (
     Candidate,
     CandidateLists,
     CaptureDate,
+    FormatFix,
+    Location,
     Misplaced,
     RenameProposal,
     build_lists,
     candidate,
     capture_date,
-    proposed_name,
+    find_format_fixes,
+    locate,
+    normalized_name,
+    normalized_stem,
+    prefix_date,
+    repair_mojibake,
+    required_name,
 )
 
 WARSAW = ZoneInfo("Europe/Warsaw")
+
+
+# Dated folder zones
+
+
+@pytest.mark.parametrize(
+    ("path", "zone"),
+    [
+        ("2003/08/HPIM0225.JPG", "month"),
+        ("2003/08/wakacje/HPIM0230.JPG", "event"),
+        ("2003/HPIM0001.JPG", "reserved"),
+        ("2003/08/wakacje/dzien1/a.jpg", "reserved"),
+        ("2003/08/wakacje/dzien1/rano/a.jpg", "reserved"),
+        ("dokumenty/skan 01.PDF", "free"),
+        ("2003/13/a.jpg", "free"),
+        ("2003/8/a.jpg", "free"),
+        ("2003/00/a.jpg", "free"),
+        ("Wakacje/2003/08/a.jpg", "free"),
+        ("a.jpg", "free"),
+    ],
+)
+def test_zone_of_each_path(path: str, zone: str) -> None:
+    assert locate(path).zone == zone
+
+
+def test_location_of_an_event_file() -> None:
+    assert locate("2003/08/wakacje/HPIM0230.JPG") == Location("event", 2003, 8, "2003/08/wakacje", "HPIM0230.JPG")
+
+
+# Allowed capture months per folder
+
+
+def test_month_folder_allows_only_its_month() -> None:
+    location = locate("2003/08/a.jpg")
+    assert location.allows(datetime(2003, 8, 31, 23, 59, 59))
+    assert not location.allows(datetime(2003, 9, 1))
+    assert not location.allows(datetime(2003, 7, 31))
+
+
+def test_event_folder_allows_the_next_month() -> None:
+    location = locate("2003/08/wakacje/a.jpg")
+    assert location.allows(datetime(2003, 9, 3)) and location.allows(datetime(2003, 8, 28))
+    assert not location.allows(datetime(2003, 10, 1)) and not location.allows(datetime(2003, 7, 31))
+
+
+def test_event_folder_year_boundary() -> None:
+    location = locate("2006/12/sylwester/a.jpg")
+    assert location.allowed_months == ((2006, 12), (2007, 1))
+    assert location.allows(datetime(2007, 1, 1, 0, 52, 57))
+
+
+@pytest.mark.parametrize("path", ["2003/HPIM0001.JPG", "dokumenty/a.jpg"])
+def test_undated_zones_allow_no_month(path: str) -> None:
+    assert locate(path).allowed_months == ()
+
+
+# Mis-decoded UTF-8 names are repaired
+
+
+@pytest.mark.parametrize(
+    ("garbled", "repaired"), [("Obraz Å¼Ã³Å‚w", "Obraz żółw"), ("zaÅ¼Ã³Å‚Ä‡ gÄ™Å›lÄ… jaÅºÅ„", "zażółć gęślą jaźń"), ("Å\x81Ã³dÅº", "Łódź")]
+)
+def test_garbled_polish_letters_are_repaired(garbled: str, repaired: str) -> None:
+    assert repair_mojibake(garbled) == repaired
+
+
+@pytest.mark.parametrize("stem", ["IMG_1234", "Café", "żółw", "Å\ufffdÃ³dÅº", "naïve", ""])
+def test_correct_names_are_not_changed(stem: str) -> None:
+    assert repair_mojibake(stem) == stem
+
+
+# Normalized stem
+
+
+@pytest.mark.parametrize(
+    ("stem", "expected"),
+    [
+        ("Moje   wakacje", "Moje_wakacje"),
+        ("Obraz 002  ", "Obraz_002"),
+        (" foto ", "foto"),
+        ("a\u00a0b", "a_b"),
+        ("a \t b", "a_b"),
+        ("Kraków żółw", "Kraków_żółw"),
+        ("Obraz Å¼Ã³Å‚w", "Obraz_żółw"),
+        ("caÂ\u00a0va", "ca_va"),
+        ("zo\u0301lw", "zólw"),
+        ("IMG_1234", "IMG_1234"),
+    ],
+)
+def test_normalized_stem(stem: str, expected: str) -> None:
+    assert normalized_stem(stem) == expected
+
+
+def test_nfc_composes_decomposed_letters() -> None:
+    assert normalized_stem("zo\u0301lw") == "z\u00f3lw"
+
+
+def test_empty_stem_has_no_normalized_name() -> None:
+    assert normalized_stem("   ") == ""
+    assert normalized_name("   .jpg", datetime(2020, 5, 12), set()) is None
 
 
 # Rename candidates are selected by path
@@ -25,7 +134,9 @@ def test_camera_file_in_month_folder_is_a_candidate() -> None:
     assert candidate("2020/05/IMG_1234.JPG") == Candidate("2020/05/IMG_1234.JPG", 2020, 5, "IMG_1234.JPG")
 
 
-@pytest.mark.parametrize("path", ["2020/05/20200512-143015.IMG_1234.jpg", "2020/05/20200512-143015-1.IMG_1234.jpg"])
+@pytest.mark.parametrize(
+    "path", ["2020/05/20200512-143015.IMG_1234.jpg", "2020/05/20200512-143015-1.IMG 1234.JPG", "2020/05/20201399-000000.x.jpg"]
+)
 def test_already_normalized_names_are_not_candidates(path: str) -> None:
     assert candidate(path) is None
 
@@ -36,7 +147,7 @@ def test_already_normalized_names_are_not_candidates(path: str) -> None:
         "Wakacje/2020/05/IMG_1.jpg",
         "2020/IMG_2.jpg",
         "2020/13/IMG_3.jpg",
-        "2020/05/event/IMG_4.jpg",
+        "2020/05/event/day1/IMG_4.jpg",
         "2020/00/IMG_5.jpg",
         "20/05/IMG_6.jpg",
         "2020/5/IMG_7.jpg",
@@ -45,6 +156,12 @@ def test_already_normalized_names_are_not_candidates(path: str) -> None:
 )
 def test_files_outside_a_root_level_month_folder_are_not_candidates(path: str) -> None:
     assert candidate(path) is None
+
+
+def test_camera_file_in_an_event_folder_is_a_candidate() -> None:
+    item = candidate("2020/05/event/IMG_4.jpg")
+    assert item == Candidate("2020/05/event/IMG_4.jpg", 2020, 5, "IMG_4.jpg")
+    assert item.folder == "2020/05/event"
 
 
 def test_name_with_another_date_format_is_still_a_candidate() -> None:
@@ -127,21 +244,55 @@ def test_configured_zone_is_used_for_conversion() -> None:
     assert capture_date({"QuickTime:CreateDate": "2020:05:12 12:30:15"}, zone).time == datetime(2020, 5, 12, 8, 30, 15)
 
 
-# Proposed name format
+# Normalized file name
 
 
 def test_name_and_extension_case() -> None:
-    assert proposed_name("IMG_1234.JPG", datetime(2020, 5, 12, 14, 30, 15), set()) == "20200512-143015.IMG_1234.jpg"
+    assert normalized_name("IMG_1234.JPG", datetime(2020, 5, 12, 14, 30, 15), set()) == "20200512-143015.IMG_1234.jpg"
+
+
+def test_spaces_and_extension_in_one_name() -> None:
+    assert normalized_name("Obraz 002.JPG", datetime(2006, 10, 19, 8, 22, 40), set()) == "20061019-082240.Obraz_002.jpg"
 
 
 def test_name_uses_24_hour_time_and_keeps_inner_dots() -> None:
-    assert proposed_name("clip.v2.MOV", datetime(2020, 5, 12, 9, 5, 1), set()) == "20200512-090501.clip.v2.mov"
-    assert proposed_name("README", datetime(2020, 5, 12, 23, 0, 0), set()) == "20200512-230000.README"
+    assert normalized_name("clip.v2.MOV", datetime(2020, 5, 12, 9, 5, 1), set()) == "20200512-090501.clip.v2.mov"
+    assert normalized_name("README", datetime(2020, 5, 12, 23, 0, 0), set()) == "20200512-230000.README"
 
 
 def test_collision_uses_lowest_free_suffix_case_insensitively() -> None:
     taken = {"20200512-143015.img_1234.jpg", "20200512-143015-1.img_1234.jpg"}
-    assert proposed_name("IMG_1234.JPG", datetime(2020, 5, 12, 14, 30, 15), taken) == "20200512-143015-2.IMG_1234.jpg"
+    assert normalized_name("IMG_1234.JPG", datetime(2020, 5, 12, 14, 30, 15), taken) == "20200512-143015-2.IMG_1234.jpg"
+
+
+def test_prefix_date() -> None:
+    assert prefix_date("20061019-082240.Obraz 002.JPG") == datetime(2006, 10, 19, 8, 22, 40)
+    assert prefix_date("20061019-082240-3.x.jpg") == datetime(2006, 10, 19, 8, 22, 40)
+    assert prefix_date("20031399-000000.x.jpg") is None
+    assert prefix_date("IMG_20061019_082240.jpg") is None
+    assert prefix_date("20061019-0822.x.jpg") is None
+
+
+def test_prefixed_name_keeps_its_date() -> None:
+    assert find_format_fixes(["2006/10/20061019-082240.Obraz 002.JPG"]).format_fixes == [
+        FormatFix("2006/10/20061019-082240.Obraz 002.JPG", "20061019-082240.Obraz_002.jpg")
+    ]
+
+
+def test_a_file_does_not_collide_with_itself() -> None:
+    assert find_format_fixes(["2020/05/20200512-143015.IMG_1234.JPG"]).format_fixes == [
+        FormatFix("2020/05/20200512-143015.IMG_1234.JPG", "20200512-143015.IMG_1234.jpg")
+    ]
+
+
+def test_suffix_is_dropped_when_the_name_without_it_is_free() -> None:
+    fixes = find_format_fixes(["2020/05/20200512-143015-1.IMG 1.jpg"]).format_fixes
+    assert fixes == [FormatFix("2020/05/20200512-143015-1.IMG 1.jpg", "20200512-143015.IMG_1.jpg")]
+
+
+def test_suffix_is_kept_while_the_name_without_it_is_taken() -> None:
+    paths = ["2020/05/20200512-143015-1.IMG_1.jpg", "2020/05/20200512-143015.IMG_1.jpg"]
+    assert find_format_fixes(paths).format_fixes == []
 
 
 # Bounded, deterministic candidate lists, misplaced files
@@ -212,8 +363,8 @@ def test_progress_reports_copies_after_each_batch() -> None:
     paths = [f"2020/05/IMG_{index:03d}.jpg" for index in range(25)]
     seen: list[CandidateLists] = []
     lists = build_lists(paths, _lookup(dict.fromkeys(paths, datetime(2020, 5, 1))), batch_size=10, progress=seen.append)
-    assert [len(item.rename_candidates) for item in seen] == [10, 10, 10]
-    assert not seen[0].rename_candidates_truncated and seen[1].rename_candidates_truncated
+    assert [len(item.rename_candidates) for item in seen] == [0, 10, 10, 10]
+    assert not seen[1].rename_candidates_truncated and seen[2].rename_candidates_truncated
     assert seen[-1] == lists and seen[-1].rename_candidates is not lists.rename_candidates
 
 
@@ -232,3 +383,145 @@ def test_stable_lists_without_changes() -> None:
     paths = sorted(f"2020/0{month}/IMG_{index}.jpg" for month in (4, 5) for index in range(15))
     lookup = _lookup(dict.fromkeys(paths, datetime(2020, 5, 3)))
     assert build_lists(paths, lookup) == build_lists(paths, lookup)
+
+
+# Proposed names in lists: event folders, spaces and mojibake
+
+
+def test_event_folder_candidate_is_proposed_with_next_month_capture() -> None:
+    path = "2003/08/wakacje/HPIM0300.JPG"
+    lists = build_lists([path], _lookup({path: datetime(2003, 9, 2, 10, 0, 0)}))
+    assert lists.rename_candidates == [
+        RenameProposal(path, "20030902-100000.HPIM0300.jpg", "2003-09-02T10:00:00", "ExifIFD:DateTimeOriginal")
+    ]
+
+
+def test_spaces_and_mojibake_proposal() -> None:
+    path = "2006/12/Obraz Å¼Ã³Å‚w.JPG"
+    lists = build_lists([path], _lookup({path: datetime(2006, 12, 24, 18, 0, 0)}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20061224-180000.Obraz_żółw.jpg"]
+
+
+def test_collision_counts_names_of_the_event_folder_only() -> None:
+    paths = ["2020/05/20200512-143015.IMG_1.jpg", "2020/05/event/IMG_1.JPG"]
+    lists = build_lists(paths, _lookup({"2020/05/event/IMG_1.JPG": datetime(2020, 5, 12, 14, 30, 15)}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20200512-143015.IMG_1.jpg"]
+
+
+def test_candidate_with_empty_stem_is_not_proposed() -> None:
+    path = "2020/05/   .jpg"
+    lists = build_lists([path], _lookup({path: datetime(2020, 5, 1)}))
+    assert lists.rename_candidates == [] and lists.misplaced == []
+
+
+# Misplaced files in event folders and by prefix
+
+
+def test_event_folder_outside_its_two_months_is_misplaced() -> None:
+    path = "2003/08/wakacje/IMG_7.jpg"
+    lists = build_lists([path], _lookup({path: datetime(2003, 10, 1, 9, 0, 0)}))
+    assert lists.misplaced == [Misplaced(path, "2003-10-01T09:00:00", None, "ExifIFD:DateTimeOriginal", ("2003/08", "2003/09"))]
+
+
+def test_prefixed_file_in_the_wrong_month_is_misplaced_without_lookup() -> None:
+    path = "2006/12/20070101-005257.DSCN1853.mov"
+    calls: list[list[str]] = []
+    lists = build_lists([path, "2006/12/20061224-180000.ok.jpg"], _lookup({}, calls))
+    assert calls == []
+    assert lists.misplaced == [Misplaced(path, "2007-01-01T00:52:57", "2007/01", "filename")]
+
+
+def test_prefixed_file_in_an_event_folder_next_month_is_not_misplaced() -> None:
+    lists = build_lists(["2006/12/sylwester/20070101-005257.DSCN1853.mov"], _lookup({}))
+    assert lists.misplaced == []
+
+
+def test_misplaced_keeps_path_order_across_prefixed_and_looked_up_files() -> None:
+    paths = ["2020/05/20190101-000000.a.jpg", "2020/05/b.jpg", "2020/05/20190101-000000.c.jpg"]
+    lists = build_lists(paths, _lookup({"2020/05/b.jpg": datetime(2019, 2, 1)}))
+    assert [item.relative_path for item in lists.misplaced] == paths
+
+
+# Format fixes
+
+
+def test_prefixed_name_with_spaces_is_a_format_fix() -> None:
+    lists = find_format_fixes(["2006/10/20061019-082240.Obraz 002.jpg"])
+    assert lists.format_fixes == [FormatFix("2006/10/20061019-082240.Obraz 002.jpg", "20061019-082240.Obraz_002.jpg")]
+    assert lists.format_fixes_total == 1 and not lists.format_fixes_truncated
+
+
+def test_already_normalized_name_is_in_no_group() -> None:
+    paths = ["2003/08/20030825-155628.HPIM0225.jpg"]
+    lists = build_lists(paths, _lookup({}))
+    assert lists == CandidateLists()
+
+
+def test_format_fix_total_count() -> None:
+    paths = sorted(f"2020/05/20200501-0000{index:02d}.IMG {index}.jpg" for index in range(37))
+    lists = find_format_fixes(paths)
+    assert [fix.relative_path for fix in lists.format_fixes] == paths[:10]
+    assert lists.format_fixes_truncated and lists.format_fixes_total == 37
+
+
+def test_format_fixes_skip_disallowed_prefix_months_and_undated_zones() -> None:
+    paths = ["2003/20030101-000000.a b.jpg", "2020/05/20190101-000000.a b.jpg", "x/20200501-000000.a b.jpg"]
+    assert find_format_fixes(paths) == CandidateLists()
+
+
+def test_format_fixes_are_reported_before_any_lookup() -> None:
+    paths = ["2020/05/20200501-000000.a b.jpg", "2020/05/x.jpg"]
+    seen: list[CandidateLists] = []
+
+    def lookup(batch: list[Candidate]) -> dict[str, CaptureDate | None]:
+        assert seen and seen[0].format_fixes_total == 1
+        return dict.fromkeys((item.relative_path for item in batch), None)
+
+    lists = build_lists(paths, lookup, progress=seen.append)
+    assert lists.format_fixes == [FormatFix("2020/05/20200501-000000.a b.jpg", "20200501-000000.a_b.jpg")]
+
+
+# Review findings: shared folder names, suffix rule, names with only an extension
+
+
+def test_format_fixes_in_one_folder_get_distinct_names() -> None:
+    paths = ["2020/05/20200501-120000-1.a b.jpg", "2020/05/20200501-120000.a b.jpg"]
+    assert [fix.proposed_name for fix in find_format_fixes(paths).format_fixes] == ["20200501-120000.a_b.jpg", "20200501-120000-1.a_b.jpg"]
+
+
+def test_rename_proposal_avoids_a_format_fix_name() -> None:
+    paths = ["2020/05/20200501-120000.a b.jpg", "2020/05/a b.JPG"]
+    lists = build_lists(paths, _lookup({"2020/05/a b.JPG": datetime(2020, 5, 1, 12, 0, 0)}))
+    assert [fix.proposed_name for fix in lists.format_fixes] == ["20200501-120000.a_b.jpg"]
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20200501-120000-1.a_b.jpg"]
+
+
+def test_folder_names_are_built_once_per_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    from media_server import normalization
+
+    calls: list[str] = []
+    original = normalization._folder_names
+    monkeypatch.setattr(normalization, "_folder_names", lambda paths, folder: calls.append(folder) or original(paths, folder))
+    paths = sorted([f"2020/05/20200501-1200{index:02d}.a b.jpg" for index in range(50)] + ["2020/05/x.jpg", "2020/05/y.jpg"])
+    build_lists(paths, _lookup(dict.fromkeys(["2020/05/x.jpg", "2020/05/y.jpg"], datetime(2020, 5, 2))))
+    assert calls == ["2020/05"]
+
+
+@pytest.mark.parametrize("name", ["20200501-120000.JPG", "20200512-230000.README"])
+def test_prefix_followed_only_by_a_word_is_left_as_it_is(name: str) -> None:
+    assert find_format_fixes([f"2020/05/{name}"]) == CandidateLists()
+    with pytest.raises(NamingRuleViolation, match="no extension after its date prefix"):
+        required_name(f"2020/05/{name}", lambda: None, lambda: {name})
+
+
+def test_name_rule_accepts_any_free_suffix() -> None:
+    rule = required_name(
+        "2020/05/a .jpg",
+        lambda: CaptureDate(datetime(2020, 5, 12, 14, 30, 15), "ExifIFD:DateTimeOriginal"),
+        lambda: {"a .jpg", "20200512-143015-2.a.jpg"},
+    )
+    assert rule is not None and rule.expected == "20200512-143015.a.jpg"
+    assert rule.accepts("20200512-143015.a.jpg") and rule.accepts("20200512-143015-1.a.jpg") and rule.accepts("20200512-143015-7.a.jpg")
+    assert not rule.accepts("20200512-143015-2.a.jpg")  # taken
+    assert not rule.accepts("20200512-143015-0.a.jpg") and not rule.accepts("20200512-143015-01.a.jpg")
+    assert not rule.accepts("20200512-143016-1.a.jpg") and not rule.accepts("20200512-143015-1.a.JPG")

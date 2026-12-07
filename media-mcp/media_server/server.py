@@ -16,15 +16,17 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
 from media_server.config import load_media_service
-from media_server.errors import MediaAccessError, MediaConfigurationError
-from media_server.exiftool import ExiftoolClient
+from media_server.errors import MediaAccessError, MediaConfigurationError, NamingRuleViolation
+from media_server.exiftool import ExiftoolClient, ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
 from media_server.index_coordinator import IndexCoordinator
+from media_server.normalization import CaptureDate, required_name
 from media_server.rename_candidates import CandidateWorker, CaptureDateReader
 
 media_service: MediaFileService | None = None
 media_index: IndexCoordinator | None = None
 rename_candidates: CandidateWorker | None = None
+capture_dates: CaptureDateReader | None = None
 
 
 @asynccontextmanager
@@ -33,21 +35,22 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
 
     The SDK enters this once per process, shared by all sessions.
     """
-    global media_index, rename_candidates
+    global media_index, rename_candidates, capture_dates
     service = _get_media_service()
     if service.index_configuration is None:
         raise MediaConfigurationError("Media index configuration is not loaded.")
     coordinator = IndexCoordinator(service, service.index_configuration)
     exiftool = ExiftoolClient()
     # Subscribed to the view before indexing starts, so the first verified pass triggers the first computation.
-    candidates = CandidateWorker(coordinator.view, CaptureDateReader(service, exiftool, service.timezone))
+    reader = CaptureDateReader(service, exiftool, service.timezone)
+    candidates = CandidateWorker(coordinator.view, reader)
     try:
         # Shielded so that cancellation (shutdown, Ctrl+C) cannot abandon a half-started or half-stopped worker
         # or leave its change-notification observer running.
         with anyio.CancelScope(shield=True):
             candidates.start()
             await asyncio.to_thread(coordinator.start)
-        media_index, rename_candidates = coordinator, candidates
+        media_index, rename_candidates, capture_dates = coordinator, candidates, reader
         yield
     finally:
         with anyio.CancelScope(shield=True):
@@ -58,6 +61,8 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
             media_index = None
         if rename_candidates is candidates:
             rename_candidates = None
+        if capture_dates is reader:
+            capture_dates = None
 
 
 mcp = MCPServer("media-files", version=version("media-mcp"), lifespan=index_lifespan)
@@ -131,10 +136,36 @@ def create_inventory(root_id: str) -> str:
     return json.dumps(_get_media_service().create_inventory(root_id))
 
 
+def _capture_date(root_id: str, relative_path: str) -> CaptureDate | None:
+    """The capture date of one file for the rename check, from the shared cache or one exiftool read (design D5)."""
+    if capture_dates is None:
+        raise NamingRuleViolation("Metadata reading is unavailable: the capture date reader is not running.")
+    try:
+        return capture_dates.capture_date_of(root_id, relative_path)
+    except ExiftoolUnavailable as error:
+        raise NamingRuleViolation(f"Metadata reading is unavailable: {error}") from error
+    except ExiftoolFailed as error:
+        raise NamingRuleViolation(f"Reading the capture date of {relative_path} failed: {error}") from error
+
+
+def _check_rename(root_id: str, source: str, destination: str) -> None:
+    """Refuse a rename that breaks the dated library's naming rule (design D4); other renames pass unchanged."""
+    service = _get_media_service()
+    folder = source.rsplit("/", 1)[0] if "/" in source else ""
+    rule = required_name(source, lambda: _capture_date(root_id, source), lambda: service.folder_entry_names(root_id, folder))
+    if rule is None:
+        return
+    destination_folder, _, destination_name = destination.rpartition("/")
+    if destination_folder != folder or not rule.accepts(destination_name):
+        expected_path = f"{folder}/{rule.expected}" if folder else rule.expected
+        raise NamingRuleViolation(f"In the dated library {source} may only be renamed to its normalized name: {expected_path}")
+
+
 def _mutate_media_file(operation: Literal["rename", "move"], root_id: str, source_path: str, destination_path: str) -> str:
     service, coordinator = _get_media_service(), _get_media_index()
     source = service._parse_relative_path(source_path).as_posix()
     if operation == "rename":
+        _check_rename(root_id, source, service._parse_relative_path(destination_path).as_posix())
         destination = service.rename_media_file(root_id, source_path, destination_path)
     else:
         destination = service.move_media_file(root_id, source_path, destination_path)
@@ -144,7 +175,12 @@ def _mutate_media_file(operation: Literal["rename", "move"], root_id: str, sourc
 
 @_tool
 def rename_media_file(root_id: str, source_path: str, destination_path: str) -> str:
-    """Rename one regular file within its existing directory."""
+    """Rename one regular file within its existing directory.
+
+    In yyyy/MM folders and event folders one level below them, only the file's normalized name (as get_rename_candidates
+    proposes it) is accepted, checked against the capture date; files directly in a yyyy folder or nested deeper cannot
+    be renamed yet. Elsewhere any name is accepted. Never overwrites.
+    """
     return _mutate_media_file("rename", root_id, source_path, destination_path)
 
 
@@ -169,10 +205,12 @@ def get_media_stats(root_id: str) -> str:
 
 @_tool
 def get_rename_candidates(root_id: str) -> str:
-    """Propose date-based names (yyyyMMdd-HHmmss.<original name>) for up to 10 files directly in yyyy/MM folders, from
-    embedded capture dates read with exiftool, and list up to 10 files whose capture month contradicts their folder.
+    """Propose normalized date-based names (yyyyMMdd-HHmmss.<stem with spaces as _>.<lower-case ext>) for up to 10 files in
+    yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool; list up to 10 files
+    whose date is not allowed in their folder; and list up to 10 already prefixed files that are not yet normalized
+    (format_fixes, with format_fixes_total counting all of them).
 
-    Read-only: nothing is renamed; use rename_media_file to apply a proposal. Lists are current only when
+    Read-only: nothing is renamed; use rename_media_file to apply a proposal or format fix. Lists are current only when
     `current` is true; they are computed after the root's first successful index pass.
     """
     if rename_candidates is None:
