@@ -35,6 +35,7 @@ def index_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MediaFileS
     monkeypatch.setattr(server, "media_service", service)
     monkeypatch.setattr(server, "media_index", None)
     monkeypatch.setattr(server, "rename_candidates", None)
+    monkeypatch.setattr(server, "capture_dates", None)
     return service
 
 
@@ -361,6 +362,7 @@ async def test_rename_candidates_after_first_pass_and_shutdown_stops_exiftool(
     write_png(month / "IMG_1.PNG", EXIF_DateTimeOriginal="2020:05:12 14:30:15")
     write_png(month / "IMG_2.png", EXIF_DateTimeOriginal="2019:03:02 10:00:00")
     write_png(month / "20200501-000000.done.png", EXIF_DateTimeOriginal="2020:05:01 00:00:00")
+    write_png(month / "20200502-000000.to do.PNG", EXIF_DateTimeOriginal="2020:05:02 00:00:00")
     clients: list[exiftool.ExiftoolClient] = []
     original_init = exiftool.ExiftoolClient.__init__
 
@@ -376,8 +378,17 @@ async def test_rename_candidates_after_first_pass_and_shutdown_stops_exiftool(
             ("2020/05/IMG_1.PNG", "20200512-143015.IMG_1.png")
         ]
         assert [(item["relative_path"], item["expected_folder"]) for item in response["misplaced"]] == [("2020/05/IMG_2.png", "2019/03")]
+        assert response["format_fixes"] == [
+            {"relative_path": "2020/05/20200502-000000.to do.PNG", "proposed_name": "20200502-000000.to_do.png"}
+        ]
+        assert response["format_fixes_total"] == 1 and response["format_fixes_truncated"] is False
         assert str(tmp_path) not in json.dumps(response)
-        assert sorted(path.name for path in month.iterdir()) == ["20200501-000000.done.png", "IMG_1.PNG", "IMG_2.png"]
+        assert sorted(path.name for path in month.iterdir()) == [
+            "20200501-000000.done.png",
+            "20200502-000000.to do.PNG",
+            "IMG_1.PNG",
+            "IMG_2.png",
+        ]
         process = clients[0]._process
         worker = server.rename_candidates
         assert process is not None and process.poll() is None
@@ -429,5 +440,179 @@ async def test_rename_candidates_reject_unknown_root_and_before_start(
             "rename_candidates_truncated",
             "misplaced",
             "misplaced_truncated",
+            "format_fixes",
+            "format_fixes_truncated",
+            "format_fixes_total",
             "error",
         }
+
+
+# Naming rules enforced by rename_media_file
+
+
+class FakeCaptureDates:
+    """Stands in for the lifespan's CaptureDateReader: a capture date, None, or an exception per relative path."""
+
+    def __init__(self, dates: dict[str, object]) -> None:
+        self.dates = dates
+        self.calls: list[str] = []
+
+    def capture_date_of(self, root_id: str, relative_path: str):
+        from media_server.normalization import CaptureDate
+
+        self.calls.append(relative_path)
+        value = self.dates.get(relative_path)
+        if isinstance(value, Exception):
+            raise value
+        return None if value is None else CaptureDate(value, "ExifIFD:DateTimeOriginal")
+
+
+def _files(tmp_path: Path, *paths: str) -> None:
+    for relative in paths:
+        target = tmp_path / "media" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"x")
+
+
+async def _rename(source: str, destination: str) -> str:
+    result = await server.mcp.call_tool("rename_media_file", {"root_id": "family", "source_path": source, "destination_path": destination})
+    return result.content[0].text
+
+
+@pytest.fixture
+def capture_dates(monkeypatch: pytest.MonkeyPatch):
+    """Install fake capture dates once the lifespan has set the real reader."""
+
+    def install(dates: dict[str, object]) -> FakeCaptureDates:
+        fake = FakeCaptureDates(dates)
+        monkeypatch.setattr(server, "capture_dates", fake)
+        return fake
+
+    return install
+
+
+@pytest.mark.anyio
+async def test_dated_renames_accept_only_the_normalized_name(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    from datetime import datetime
+
+    _files(tmp_path, "2003/08/HPIM0225.JPG", "2006/10/Obraz 002.JPG", "2003/08/wakacje/HPIM0300.JPG", "2006/12/Obraz 036.jpg")
+    async with server.index_lifespan(server.mcp):
+        fake = capture_dates(
+            {
+                "2003/08/HPIM0225.JPG": datetime(2003, 8, 25, 15, 56, 28),
+                "2006/10/Obraz 002.JPG": datetime(2006, 10, 19, 8, 22, 40),
+                "2003/08/wakacje/HPIM0300.JPG": datetime(2003, 9, 2, 10, 0, 0),
+                "2006/12/Obraz 036.jpg": datetime(2006, 10, 12, 9, 15, 54),
+            }
+        )
+        with pytest.raises(ToolError, match=r"normalized name: 2003/08/20030825-155628\.HPIM0225\.jpg"):
+            await _rename("2003/08/HPIM0225.JPG", "2003/08/20030825-120000.HPIM0225.jpg")
+        with pytest.raises(ToolError, match="normalized name"):
+            await _rename("2003/08/HPIM0225.JPG", "2003/08/plaża.jpg")
+        with pytest.raises(ToolError, match="normalized name"):
+            await _rename("2006/10/Obraz 002.JPG", "2006/10/20061019-082240.Obraz 002.JPG")
+        with pytest.raises(ToolError, match=r"not allowed in 2006/12 \(allowed: 2006/12\); move"):
+            await _rename("2006/12/Obraz 036.jpg", "2006/12/20061012-091554.Obraz_036.jpg")
+        assert await _rename("2003/08/HPIM0225.JPG", "2003/08/20030825-155628.HPIM0225.jpg") == "2003/08/20030825-155628.HPIM0225.jpg"
+        assert await _rename("2006/10/Obraz 002.JPG", "2006/10/20061019-082240.Obraz_002.jpg") == "2006/10/20061019-082240.Obraz_002.jpg"
+        assert (
+            await _rename("2003/08/wakacje/HPIM0300.JPG", "2003/08/wakacje/20030902-100000.HPIM0300.jpg")
+            == "2003/08/wakacje/20030902-100000.HPIM0300.jpg"
+        )
+        with pytest.raises(ToolError, match="already has its normalized name"):
+            await _rename("2003/08/20030825-155628.HPIM0225.jpg", "2003/08/x.jpg")
+        assert server._get_media_index().view.paths("family")[:2] == [
+            "2003/08/20030825-155628.HPIM0225.jpg",
+            "2003/08/wakacje/20030902-100000.HPIM0300.jpg",
+        ]
+        assert "2006/12/Obraz 036.jpg" in fake.calls
+
+
+@pytest.mark.anyio
+async def test_format_fixes_need_no_metadata(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    _files(tmp_path, "2006/10/20061019-082240.Obraz 002.jpg", "2003/08/20030825-155628.HPIM0225.JPG", "2006/12/20070101-005257.x.mov")
+    async with server.index_lifespan(server.mcp):
+        fake = capture_dates({})
+        assert await _rename("2006/10/20061019-082240.Obraz 002.jpg", "2006/10/20061019-082240.Obraz_002.jpg")
+        assert await _rename("2003/08/20030825-155628.HPIM0225.JPG", "2003/08/20030825-155628.HPIM0225.jpg")
+        with pytest.raises(ToolError, match="not allowed in 2006/12"):
+            await _rename("2006/12/20070101-005257.x.mov", "2006/12/20070101-005257.x.mov2")
+        assert fake.calls == []
+
+
+@pytest.mark.anyio
+async def test_rename_collision_uses_live_folder_names(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    from datetime import datetime
+
+    _files(tmp_path, "2020/05/IMG_1234.JPG")
+    async with server.index_lifespan(server.mcp):
+        capture_dates({"2020/05/IMG_1234.JPG": datetime(2020, 5, 12, 14, 30, 15)})
+        _files(tmp_path, "2020/05/20200512-143015.IMG_1234.jpg")  # not yet indexed
+        with pytest.raises(ToolError, match=r"20200512-143015-1\.IMG_1234\.jpg"):
+            await _rename("2020/05/IMG_1234.JPG", "2020/05/20200512-143015.IMG_1234.jpg")
+        assert await _rename("2020/05/IMG_1234.JPG", "2020/05/20200512-143015-1.IMG_1234.jpg")
+
+
+@pytest.mark.anyio
+async def test_rename_refused_without_capture_date(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    _files(tmp_path, "2020/05/nodate.jpg", "2020/05/b.jpg", "2020/05/20200501-000000.c d.jpg")
+    async with server.index_lifespan(server.mcp):
+        capture_dates({"2020/05/b.jpg": exiftool.ExiftoolUnavailable("exiftool cannot be started: No such file or directory")})
+        with pytest.raises(ToolError, match="no usable capture date"):
+            await _rename("2020/05/nodate.jpg", "2020/05/20200501-000000.nodate.jpg")
+        with pytest.raises(ToolError, match="Metadata reading is unavailable"):
+            await _rename("2020/05/b.jpg", "2020/05/20200501-000000.b.jpg")
+        assert await _rename("2020/05/20200501-000000.c d.jpg", "2020/05/20200501-000000.c_d.jpg")
+        server.capture_dates = None
+        with pytest.raises(ToolError, match="Metadata reading is unavailable"):
+            await _rename("2020/05/b.jpg", "2020/05/20200501-000000.b.jpg")
+
+
+@pytest.mark.anyio
+async def test_reserved_zone_refuses_and_other_paths_stay_free(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    _files(tmp_path, "2003/HPIM0001.JPG", "2003/08/wakacje/dzien1/a.jpg", "dokumenty/skan 01.PDF", "2003/13/a b.jpg")
+    async with server.index_lifespan(server.mcp):
+        capture_dates({})
+        with pytest.raises(ToolError, match="no naming rule is defined there yet"):
+            await _rename("2003/HPIM0001.JPG", "2003/x.jpg")
+        with pytest.raises(ToolError, match="no naming rule is defined there yet"):
+            await _rename("2003/08/wakacje/dzien1/a.jpg", "2003/08/wakacje/dzien1/b.jpg")
+        assert await _rename("dokumenty/skan 01.PDF", "dokumenty/skan_01.pdf") == "dokumenty/skan_01.pdf"
+        assert await _rename("2003/13/a b.jpg", "2003/13/anything.jpg") == "2003/13/anything.jpg"
+        assert (tmp_path / "media" / "2003" / "HPIM0001.JPG").exists()
+
+
+@pytest.mark.anyio
+@requires_exiftool
+async def test_applying_a_listed_proposal_reuses_the_cached_date(
+    index_service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    month = tmp_path / "media" / "2020" / "05"
+    month.mkdir(parents=True)
+    write_png(month / "IMG 1.PNG", EXIF_DateTimeOriginal="2020:05:12 14:30:15")
+    async with server.index_lifespan(server.mcp):
+        await wait_for(lambda: json.loads(server.get_rename_candidates("family"))["current"])
+        proposal = json.loads(server.get_rename_candidates("family"))["rename_candidates"][0]
+        assert proposal["proposed_name"] == "20200512-143015.IMG_1.png"
+        reads: list[object] = []
+        reader = server.capture_dates
+        original = reader.reader.read_tags
+        monkeypatch.setattr(reader.reader, "read_tags", lambda paths: reads.append(paths) or original(paths))
+        assert await _rename(proposal["relative_path"], "2020/05/" + proposal["proposed_name"]) == "2020/05/20200512-143015.IMG_1.png"
+        assert reads == []
+
+
+@pytest.mark.anyio
+async def test_suffixed_proposals_can_be_applied_in_any_order(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    from datetime import datetime
+
+    _files(tmp_path, "2020/05/a.jpg", "2020/05/a .jpg")
+    async with server.index_lifespan(server.mcp):
+        moment = datetime(2020, 5, 12, 14, 30, 15)
+        capture_dates({"2020/05/a.jpg": moment, "2020/05/a .jpg": moment})
+        assert await _rename("2020/05/a .jpg", "2020/05/20200512-143015-1.a.jpg") == "2020/05/20200512-143015-1.a.jpg"
+        assert await _rename("2020/05/a.jpg", "2020/05/20200512-143015.a.jpg") == "2020/05/20200512-143015.a.jpg"
+        _files(tmp_path, "2020/05/b.jpg")
+        capture_dates({"2020/05/b.jpg": moment})
+        with pytest.raises(ToolError, match="normalized name"):
+            await _rename("2020/05/b.jpg", "2020/05/20200512-143015-1.a.jpg")

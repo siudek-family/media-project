@@ -9,11 +9,11 @@ The current server provides tools to:
 - list configured root identifiers and read details of individual files;
 - calculate SHA-256 checksums;
 - create per-file JSON inventory records in a separate catalog directory;
-- rename files and move them between existing directories in the same root;
+- rename files (in the dated `yyyy/MM` folders only to their normalized date-based name) and move them between existing directories in the same root;
 - inspect automatic in-memory index status and collection statistics (file counts and bytes per media kind and extension);
 - review proposed date-based names for files in `yyyy/MM` folders, and files whose capture date contradicts their folder.
 
-The server does not enumerate files: libraries are too large for listings to be useful to MCP clients, and users browse media files directly. Tools that work on one file take a relative path the client already knows. The one bounded exception is `get_rename_candidates`, which returns at most 10 + 10 selected paths for review.
+The server does not enumerate files: libraries are too large for listings to be useful to MCP clients, and users browse media files directly. Tools that work on one file take a relative path the client already knows. The one bounded exception is `get_rename_candidates`, which returns at most 10 + 10 + 10 selected paths for review.
 
 It does not read arbitrary file contents (only embedded date metadata of rename candidates, see below), delete or copy files, follow symbolic links/reparse points, create destination directories for move operations, or overwrite files. Directories containing `no_media.json` are excluded from inventory generation. Existing catalog records are preserved and reported as skipped. Rename and move tools execute immediately after validation; they do not have a separate confirmation step.
 
@@ -162,9 +162,11 @@ The background worker exists only during the server lifespan. Shutdown cancels f
 
 ### Rename candidates
 
-The server proposes normalized names of the form `yyyyMMdd-HHmmss.<original name>` but never renames anything itself. Apply a proposal with `rename_media_file`.
+The server proposes normalized names of the form `yyyyMMdd-HHmmss.<normalized stem>.<extension>` but never renames anything itself. Apply a proposal or a format fix with `rename_media_file`, which accepts nothing else in the dated folders (see [Naming rules for rename_media_file](#naming-rules-for-rename_media_file)).
 
-A file is a **candidate** when its root-relative path is exactly `yyyy/MM/<name>` (a four-digit year folder and a `01`–`12` month folder directly under the root, with the file directly inside) and its name does not already start with `yyyyMMdd-HHmmss.` or `yyyyMMdd-HHmmss-N.`. Candidates are chosen from the in-memory index by path alone. Other date formats in a name (such as `IMG_20200512_143015.jpg`) are kept unchanged after the prefix.
+The **dated library** has two zones: files directly in a root-level month folder `yyyy/MM` (a four-digit year and a `01`–`12` month), and files directly in an **event folder** one level below it, such as `2003/08/wakacje/`. A file in `yyyy/MM` must have a capture date in that month. A file in an event folder may also be from the following month, so a holiday from 28 August to 3 September fits in `2003/08/wakacje`, and `2006/12/sylwester` accepts January 2007. Files directly in a year folder (`2003/a.jpg`) or nested deeper than an event folder are reserved: they have no naming rule yet. All other paths have no naming rule.
+
+A file in the dated library is a **candidate** when its name does not already start with the date prefix `yyyyMMdd-HHmmss.` or `yyyyMMdd-HHmmss-N.`. Candidates are chosen from the in-memory index by path alone.
 
 For candidates only, the server reads the capture date with [exiftool](https://exiftool.org/), which must be installed (`libimage-exiftool-perl`; the `media-mcp` image and the dev container include it). Tags are tried in this order, and the first valid one wins:
 
@@ -173,11 +175,20 @@ For candidates only, the server reads the capture date with [exiftool](https://e
 
 Zero dates (`0000:00:00 00:00:00`) and malformed values are skipped. Filesystem dates are never used, so a file without a usable tag (for example one whose metadata a messaging app stripped) appears in neither list. Times are local wall-clock times: values with or without an offset are used as written, and only QuickTime `CreateDate` and `MediaCreateDate`, which are stored in UTC, are converted to the configured `timezone` (default `Europe/Warsaw`).
 
-The proposed name is the capture time in 24-hour form, a dot and the original name with its final extension in lower case: `2020/05/IMG_1234.JPG` captured at 2020-05-12 14:30:15 becomes `20200512-143015.IMG_1234.jpg`. If that name is already taken in the folder (compared case-insensitively) or proposed for another file there, the lowest free suffix is used: `20200512-143015-1.IMG_1234.jpg`.
+The **normalized name** is the date in 24-hour form, a dot, the normalized stem and the original final extension in lower case. The stem is the original name without its extension, transformed in this order:
 
-A candidate whose capture year and month differ from its folder gets no name. It is listed as **misplaced** together with the folder that matches its capture date.
+1. UTF-8 text that was mis-decoded as Windows-1252 is repaired, so `Obraz Å¼Ã³Å‚w` becomes `Obraz żółw`. Text that does not decode this way exactly is kept, so correct names such as `Café` or `żółw` never change. Characters already replaced by `�` cannot be repaired.
+2. Unicode is normalized to NFC.
+3. Leading and trailing whitespace is removed.
+4. Every run of whitespace, including no-break spaces, becomes a single `_`.
 
-Candidates are examined in relative-path order, and each list holds the first 10 matching files. A list is marked truncated when an 11th file matches; no total is reported. Reading stops once both lists are truncated, so the remaining candidates are not read. During a root's first computation, the lists found so far are returned with `state` `computing`. Lists are computed on a separate thread, never during directory traversal or notification handling. The first computation runs after a root's first successful pass in this process; after that, the lists are recomputed about 2 s after index changes settle (at most 10 s during a continuous burst). One persistent `exiftool -stay_open` process reads files in batches, and results are cached in memory by path, size and modification time, so unchanged files are not read again. Before each read, the path is checked like `get_file_info` (confinement, regular file, no links), and names containing line breaks are skipped.
+So `2006/10/Obraz 002 .JPG` captured at 2006-10-19 08:22:40 becomes `20061019-082240.Obraz_002.jpg`. Other date formats in a name (such as `IMG_20200512_143015.jpg`) are kept unchanged after the prefix. If the name is already taken by another file in the folder (compared case-insensitively) or proposed for another file there, the lowest free suffix is used: `20200512-143015-1.IMG_1234.jpg`. A file whose stem is empty after normalization gets no name.
+
+A candidate whose capture month is not allowed in its folder gets no name. It is listed as **misplaced**: in a month folder together with the folder that matches its capture date, in an event folder together with the two allowed months. A file that already has a date prefix whose month is not allowed is listed as misplaced too, with `filename` as its date source; its metadata is not read.
+
+A file that already has a date prefix followed by a stem and an extension, whose prefix month is allowed, but whose name differs from its normalized name (spaces, an upper-case extension, mis-decoded letters, or a `-N` suffix that is no longer needed) is listed as a **format fix**. Its normalized name keeps the date from the prefix. No two format fixes or proposals in a folder get the same name. Format fixes come from paths alone, so they are counted in full and returned even when exiftool is unavailable.
+
+Files are examined in relative-path order, and each list holds the first 10 matching files. A list is marked truncated when an 11th file matches. Only format fixes report a total; for the other two lists reading stops once both are truncated, so the remaining candidates are not read. During a root's first computation, format fixes are returned at once and the other lists as they are found, with `state` `computing`. Lists are computed on a separate thread, never during directory traversal or notification handling. The first computation runs after a root's first successful pass in this process; after that, the lists are recomputed about 2 s after index changes settle (at most 10 s during a continuous burst). One persistent `exiftool -stay_open` process reads files in batches, and results are cached in memory by path, size and modification time, so unchanged files are not read again. Before each read, the path is checked like `get_file_info` (confinement, regular file, no links), and names containing line breaks are skipped.
 
 `get_rename_candidates(root_id)` returns:
 
@@ -190,11 +201,35 @@ Candidates are examined in relative-path order, and each list holds the first 10
 | `verified` | The index `verified` flag of the root. |
 | `rename_candidates` | Up to 10 entries with `relative_path`, `proposed_name`, `capture_time` (local, ISO 8601 without offset) and `source_tag` (the exiftool `group:tag` the date came from). |
 | `rename_candidates_truncated` | More files qualify than are listed. |
-| `misplaced` | Up to 10 entries with `relative_path`, `capture_time`, `expected_folder` (`yyyy/MM`) and `source_tag`. |
+| `misplaced` | Up to 10 entries with `relative_path`, `capture_time`, `source_tag` (`filename` for a date taken from the name's prefix) and either `expected_folder` (`yyyy/MM`, month folders) or `allowed_months` (two `yyyy/MM` values, event folders). |
 | `misplaced_truncated` | More misplaced files exist than are listed. |
+| `format_fixes` | Up to 10 entries with `relative_path` and `proposed_name`. |
+| `format_fixes_truncated` | More format fixes exist than are listed. |
+| `format_fixes_total` | The number of format fixes in the root. |
 | `error` | A root-relative explanation when `state` is `unavailable`, otherwise `null`. |
 
-If exiftool is missing, only this tool reports `unavailable`; indexing and every other tool keep working. Unknown roots fail explicitly. Lists may briefly mention a file that was just renamed or deleted; `rename_media_file` revalidates the live filesystem and never overwrites.
+If exiftool is missing, this tool reports `unavailable` (still with format fixes), and `rename_media_file` refuses renames that need a capture date; indexing and every other tool keep working. Unknown roots fail explicitly. Lists may briefly mention a file that was just renamed or deleted; `rename_media_file` revalidates the live filesystem and never overwrites.
+
+### Naming rules for rename_media_file
+
+`rename_media_file` enforces the naming rule of the dated library before it touches the filesystem:
+
+| Source path | Accepted destination |
+| --- | --- |
+| `yyyy/MM/<file>` or `yyyy/MM/<event folder>/<file>` | Only the file's normalized name in the same folder. |
+| `yyyy/<file>`, or deeper than one event folder | None: no naming rule is defined there yet, so every rename is refused. |
+| Anything else | Any same-folder name, as before. |
+
+In the dated library:
+
+- For a file without a date prefix, the date in the destination must be its capture date. The tool reuses the date cached by `get_rename_candidates` when the file's size and modification time are unchanged, and otherwise reads that one file with exiftool. The rename is refused when the file has no usable capture date or exiftool is unavailable.
+- A file with a date prefix keeps that date and may only be renamed to its normalized form (a format fix). No metadata is read.
+- The rename is refused when the date is not allowed in the file's folder (move the file first), when the file already has its normalized name, or when its stem is empty after normalization.
+- The `-N` suffix of the expected name is chosen against the folder's current entries on disk, so renaming several files of one folder in a row does not depend on the index catching up. The same name with any other free `-N` suffix is accepted too, so proposals that `get_rename_candidates` numbered can be applied in any order.
+- A name that has only a word without a dot after the date prefix (`20200501-120000.JPG`) is left as it is and cannot be renamed.
+- A change of extension case only (`….JPG` to `….jpg`) works on case-insensitive filesystems such as Windows drives mounted in WSL.
+
+A refused rename is reported as a tool error that names the expected path, for example `In the dated library 2003/08/HPIM0225.JPG may only be renamed to its normalized name: 2003/08/20030825-155628.HPIM0225.jpg`, or says why the file cannot be renamed. Nothing changes on disk or in the index.
 
 ### Development checks
 

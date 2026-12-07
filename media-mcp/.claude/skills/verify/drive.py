@@ -40,7 +40,7 @@ def dated_png(path: Path, date: str | None) -> None:
 
 
 async def happy(pkg: Path, sb: Path) -> None:
-    for d in ["media/alpha/sub", "media/zeta", "media/dated/2020/05", "catalog"]:
+    for d in ["media/alpha/sub", "media/zeta", "media/dated/2020/05/event", "catalog"]:
         (sb / d).mkdir(parents=True, exist_ok=True)
     (sb / "media/alpha/photo.jpg").write_bytes(b"image-data")
     (sb / "media/zeta/clip.mp4").write_bytes(b"video")
@@ -49,6 +49,10 @@ async def happy(pkg: Path, sb: Path) -> None:
     dated_png(sb / "media/dated/2020/05/IMG_2.png", "2019:03:02 10:00:00")
     dated_png(sb / "media/dated/2020/05/20200501-000000.done.png", "2020:05:01 00:00:00")
     dated_png(sb / "media/dated/2020/05/nodate.png", None)
+    # naming rules: a format fix, an event-folder file from the next month, a file in the reserved year zone
+    dated_png(sb / "media/dated/2020/05/20200502-000000.to do.PNG", None)
+    dated_png(sb / "media/dated/2020/05/event/IMG 3.png", "2020:06:01 09:00:00")
+    dated_png(sb / "media/dated/2020/IMG_0.png", "2020:01:01 00:00:00")
     write_config(pkg, {
         # zeta first on purpose: listing must still be sorted
         "media_roots": {"zeta": str(sb / "media/zeta"), "alpha": str(sb / "media/alpha"), "dated": str(sb / "media/dated")},
@@ -90,11 +94,23 @@ async def happy(pkg: Path, sb: Path) -> None:
                     break
                 await asyncio.sleep(0.1)
             await call(session, "get_rename_candidates", root_id="dated")
+            # refused: wrong date, free-form name, reserved zone
+            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/IMG_1.PNG",
+                       destination_path="2020/05/20200512-120000.IMG_1.png")
+            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/IMG_1.PNG",
+                       destination_path="2020/05/holiday.png")
+            await call(session, "rename_media_file", root_id="dated", source_path="2020/IMG_0.png",
+                       destination_path="2020/20200101-000000.IMG_0.png")
+            # accepted: the proposal, the event-folder proposal and the format fix
             await call(session, "rename_media_file", root_id="dated", source_path="2020/05/IMG_1.PNG",
                        destination_path="2020/05/20200512-143015.IMG_1.png")
+            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/event/IMG 3.png",
+                       destination_path="2020/05/event/20200601-090000.IMG_3.png")
+            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/20200502-000000.to do.PNG",
+                       destination_path="2020/05/20200502-000000.to_do.png")
             for _ in range(100):
                 candidates = json.loads((await session.call_tool("get_rename_candidates", {"root_id": "dated"})).content[0].text)
-                if candidates.get("current") and not candidates.get("rename_candidates"):
+                if candidates.get("current") and not candidates.get("rename_candidates") and not candidates.get("format_fixes"):
                     break
                 await asyncio.sleep(0.1)
             await call(session, "get_rename_candidates", root_id="dated")

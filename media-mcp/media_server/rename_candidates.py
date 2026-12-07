@@ -16,7 +16,16 @@ from media_server.errors import MediaAccessError
 from media_server.exiftool import ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexView
-from media_server.normalization import Candidate, CandidateLists, CaptureDate, build_lists, capture_date
+from media_server.normalization import (
+    Candidate,
+    CandidateLists,
+    CaptureDate,
+    FolderNames,
+    Misplaced,
+    build_lists,
+    capture_date,
+    find_format_fixes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +80,23 @@ class CaptureDateReader:
                 if path in tags:
                     self._cache[(root_id, relative_path)] = (record.size_bytes, record.modified_at, date)
         return result
+
+    def capture_date_of(self, root_id: str, relative_path: str) -> CaptureDate | None:
+        """The capture date of one live file for the rename check (design D5): from the cache when size and modification
+        time are unchanged, otherwise read now. Raises the path, exiftool unavailable or exiftool failed errors."""
+        record = FileMetadata(**self.service.get_file_info(root_id, relative_path))
+        with self._lock:
+            cached = self._cache.get((root_id, record.relative_path))
+        if cached is not None and cached[:2] == (record.size_bytes, record.modified_at):
+            return cached[2]
+        path = self.service.metadata_read_path(root_id, record.relative_path)
+        tags = self.reader.read_tags([path])
+        if path not in tags:
+            return None
+        date = capture_date(tags[path], self.zone)
+        with self._lock:
+            self._cache[(root_id, record.relative_path)] = (record.size_bytes, record.modified_at, date)
+        return date
 
     def purge(self, root_id: str, indexed: Collection[str]) -> None:
         """Drop cached entries of a root whose paths are no longer indexed."""
@@ -170,6 +196,7 @@ class CandidateWorker:
             current = self._results.setdefault(root_id, RootCandidates())
             current.state = "computing"
         revision, paths = self.view.snapshot_paths(root_id)
+        fixes: CandidateLists | None = None
 
         def lookup(batch: list[Candidate]) -> Mapping[str, CaptureDate | None]:
             if self._stop.is_set():
@@ -186,15 +213,18 @@ class CandidateWorker:
                     current.lists = partial
 
         try:
-            lists = build_lists(paths, lookup, progress=progress)
+            # Path-only, so its result survives a missing exiftool (design D8); the folder names it proposed into are shared.
+            folders: FolderNames = {}
+            fixes = find_format_fixes(paths, folders=folders)
+            lists = build_lists(paths, lookup, progress=progress, fixes=fixes, folders=folders)
         except _Stopped:
             return
         except ExiftoolUnavailable as error:
             logger.warning("Rename candidates for %s are unavailable: %s", root_id, error)
-            result = RootCandidates("unavailable", None, None, f"Metadata reading is unavailable: {error}")
+            result = RootCandidates("unavailable", None, fixes, f"Metadata reading is unavailable: {error}")
         except Exception:
             logger.exception("Rename candidates for %s failed", root_id)
-            result = RootCandidates("unavailable", None, None, "Computing rename candidates failed; see server logs.")
+            result = RootCandidates("unavailable", None, fixes, "Computing rename candidates failed; see server logs.")
         else:
             self.dates.purge(root_id, set(paths))
             result = RootCandidates("ready", revision, lists)
@@ -219,7 +249,15 @@ class CandidateWorker:
             "verified": verified,
             "rename_candidates": [asdict(item) for item in lists.rename_candidates] if lists else [],
             "rename_candidates_truncated": lists.rename_candidates_truncated if lists else False,
-            "misplaced": [asdict(item) for item in lists.misplaced] if lists else [],
+            "misplaced": [_misplaced_entry(item) for item in lists.misplaced] if lists else [],
             "misplaced_truncated": lists.misplaced_truncated if lists else False,
+            "format_fixes": [asdict(item) for item in lists.format_fixes] if lists else [],
+            "format_fixes_truncated": lists.format_fixes_truncated if lists else False,
+            "format_fixes_total": lists.format_fixes_total if lists else 0,
             "error": result.error,
         }
+
+
+def _misplaced_entry(item: Misplaced) -> dict[str, object]:
+    """Month-folder entries carry `expected_folder`, event-folder entries `allowed_months` (design D9)."""
+    return {key: value for key, value in asdict(item).items() if value is not None}

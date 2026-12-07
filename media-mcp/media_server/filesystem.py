@@ -17,6 +17,47 @@ from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic
 from media_server.libraries import Libraries
 from media_server.paths import is_link_or_reparse_point, is_link_or_reparse_stat, is_within, reject_link_components
 
+logger = logging.getLogger(__name__)
+
+
+def _is_case_only_rename(source: Path, destination: Path) -> bool:
+    """Same folder, names equal ignoring case, and the destination is the source itself (a case-insensitive filesystem)."""
+    return (
+        source.parent == destination.parent
+        and source.name != destination.name
+        and source.name.casefold() == destination.name.casefold()
+        and destination.exists()
+        and os.path.samefile(source, destination)
+    )
+
+
+def _rename_case(source: Path, destination: Path) -> None:
+    """Change only the case of a name (design D7). A rename between two names of one file may be a no-op on Linux, so
+    when the directory does not show the new name alone afterwards, the file goes through a temporary name."""
+    os.rename(source, destination)
+    names = set(os.listdir(source.parent))
+    if destination.name in names:
+        if source.name in names:
+            # Two directory entries of one file (hard links on a case-sensitive filesystem): drop the old name.
+            source.unlink()
+        return
+    temporary = source.with_name(f".{source.name}.{os.getpid()}.case-rename")
+    if temporary.exists():
+        raise InvalidMediaPath("A temporary name for the case change is in use; try again.")
+    os.rename(source, temporary)
+    try:
+        os.rename(temporary, destination)
+    except OSError as error:
+        try:
+            os.rename(temporary, source)
+        except OSError as rollback:
+            logger.error("Case change of %s failed and its rollback failed; the file is at %s", source.name, temporary.name)
+            raise MediaAccessError(
+                f"Changing the case of {source.name} failed and the file could not be restored; it is now named {temporary.name} "
+                "in the same folder."
+            ) from rollback
+        raise error
+
 
 class MediaFileService:
     """Expose filesystem operations limited to explicit media roots."""
@@ -130,6 +171,14 @@ class MediaFileService:
         except UnicodeEncodeError as error:
             raise InvalidMediaPath("The file name is not valid UTF-8.") from error
         return file_path
+
+    def folder_entry_names(self, root_id: str, relative_dir: str) -> set[str]:
+        """Names of all entries directly in one directory of a root, without stat calls (design D6)."""
+        _, directory = self._resolve_media_path(root_id, relative_dir, allow_root=True)
+        if not directory.is_dir():
+            raise InvalidMediaPath("The requested path is not a directory.")
+        with os.scandir(directory) as entries:
+            return {entry.name for entry in entries}
 
     def compute_checksum(self, root_id: str, relative_path: str) -> str:
         """Calculate a file's SHA-256 checksum in bounded memory."""
@@ -325,12 +374,15 @@ class MediaFileService:
             raise InvalidMediaPath("The source path is not a regular file.")
         if not destination.parent.is_dir():
             raise InvalidMediaPath("The destination directory must already exist.")
-        if destination.exists():
+        case_only = _is_case_only_rename(source, destination)
+        if destination.exists() and not case_only:
             raise InvalidMediaPath("The destination already exists; no overwrite.")
 
         reject_link_components(source)
         reject_link_components(destination)
-        if os.name == "nt":
+        if case_only:
+            _rename_case(source, destination)
+        elif os.name == "nt":
             os.rename(source, destination)
         else:
             os.link(source, destination, follow_symlinks=False)

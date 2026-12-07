@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -164,6 +165,43 @@ def test_rename_rejects_same_source_and_destination(service: MediaFileService, t
         service.rename_media_file("family", "photo.jpg", "photo.jpg")
 
 
+def test_case_only_rename_of_the_same_file_succeeds(service: MediaFileService, tmp_path: Path) -> None:
+    # A hard link under the lower-case name stands in for a case-insensitive filesystem: both names are one file.
+    folder = tmp_path / "media"
+    (folder / "IMG.JPG").write_bytes(b"photo")
+    os.link(folder / "IMG.JPG", folder / "IMG.jpg")
+
+    assert service.rename_media_file("family", "IMG.JPG", "IMG.jpg") == "IMG.jpg"
+    assert sorted(os.listdir(folder)) == ["IMG.jpg"]
+    assert (folder / "IMG.jpg").read_bytes() == b"photo"
+
+
+def test_case_rename_goes_through_a_temporary_name_when_rename_is_a_no_op(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "IMG.JPG").write_bytes(b"photo")
+    calls: list[tuple[str, str]] = []
+    real_rename = os.rename
+
+    def rename(source, destination) -> None:
+        calls.append((Path(source).name, Path(destination).name))
+        if len(calls) > 1:  # the first rename between two names of one file does nothing, as Linux may do
+            real_rename(source, destination)
+
+    monkeypatch.setattr(filesystem.os, "rename", rename)
+    filesystem._rename_case(tmp_path / "IMG.JPG", tmp_path / "IMG.jpg")
+    assert sorted(os.listdir(tmp_path)) == ["IMG.jpg"]
+    assert calls[0] == ("IMG.JPG", "IMG.jpg") and calls[1][1].endswith(".case-rename") and calls[2][1] == "IMG.jpg"
+
+
+def test_case_only_rename_still_refuses_a_different_file(service: MediaFileService, tmp_path: Path) -> None:
+    folder = tmp_path / "media"
+    (folder / "IMG.JPG").write_bytes(b"source")
+    (folder / "IMG.jpg").write_bytes(b"other")
+
+    with pytest.raises(InvalidMediaPath, match="no overwrite"):
+        service.rename_media_file("family", "IMG.JPG", "IMG.jpg")
+    assert (folder / "IMG.JPG").read_bytes() == b"source" and (folder / "IMG.jpg").read_bytes() == b"other"
+
+
 def test_rejects_symlinked_directory_during_inventory(service: MediaFileService, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -297,3 +335,23 @@ def test_unlistable_excluded_directory_is_skipped_silently(
 
     monkeypatch.setattr(filesystem.os, "scandir", scandir)
     assert _walk(service, "") == (["good"], [])
+
+
+def test_failed_case_rename_rollback_names_the_temporary_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from media_server.errors import MediaAccessError
+
+    (tmp_path / "IMG.JPG").write_bytes(b"photo")
+    calls: list[str] = []
+    real_rename = os.rename
+
+    def rename(source, destination) -> None:
+        calls.append(Path(destination).name)
+        if len(calls) == 2:
+            real_rename(source, destination)  # into the temporary name
+        elif len(calls) > 2:
+            raise PermissionError("locked")
+
+    monkeypatch.setattr(filesystem.os, "rename", rename)
+    with pytest.raises(MediaAccessError, match=r"now named \.IMG\.JPG\.\d+\.case-rename"):
+        filesystem._rename_case(tmp_path / "IMG.JPG", tmp_path / "IMG.jpg")
+    assert [path.name for path in tmp_path.iterdir()][0].endswith(".case-rename")
