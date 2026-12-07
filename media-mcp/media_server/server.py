@@ -17,33 +17,47 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from media_server.config import load_media_service
 from media_server.errors import MediaAccessError, MediaConfigurationError
+from media_server.exiftool import ExiftoolClient
 from media_server.filesystem import MediaFileService
 from media_server.index_coordinator import IndexCoordinator
+from media_server.rename_candidates import CandidateWorker, CaptureDateReader
 
 media_service: MediaFileService | None = None
 media_index: IndexCoordinator | None = None
+rename_candidates: CandidateWorker | None = None
 
 
 @asynccontextmanager
 async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
-    """Run the media index for the server's lifetime; the SDK enters this once per process, shared by all sessions."""
-    global media_index
+    """Run the media index and the rename-candidate worker for the server's lifetime.
+
+    The SDK enters this once per process, shared by all sessions.
+    """
+    global media_index, rename_candidates
     service = _get_media_service()
     if service.index_configuration is None:
         raise MediaConfigurationError("Media index configuration is not loaded.")
     coordinator = IndexCoordinator(service, service.index_configuration)
+    exiftool = ExiftoolClient()
+    # Subscribed to the view before indexing starts, so the first verified pass triggers the first computation.
+    candidates = CandidateWorker(coordinator.view, CaptureDateReader(service, exiftool, service.timezone))
     try:
         # Shielded so that cancellation (shutdown, Ctrl+C) cannot abandon a half-started or half-stopped worker
         # or leave its change-notification observer running.
         with anyio.CancelScope(shield=True):
+            candidates.start()
             await asyncio.to_thread(coordinator.start)
-        media_index = coordinator
+        media_index, rename_candidates = coordinator, candidates
         yield
     finally:
         with anyio.CancelScope(shield=True):
             await asyncio.to_thread(coordinator.stop)
+            await asyncio.to_thread(candidates.stop)
+            await asyncio.to_thread(exiftool.close)
         if media_index is coordinator:
             media_index = None
+        if rename_candidates is candidates:
+            rename_candidates = None
 
 
 mcp = MCPServer("media-files", version=version("media-mcp"), lifespan=index_lifespan)
@@ -59,20 +73,24 @@ def _tool(fn: _Tool) -> _Tool:
     The undecorated function is returned so it can still be called directly.
     """
     if inspect.iscoroutinefunction(fn):
+
         @functools.wraps(fn)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
                 return await fn(*args, **kwargs)
             except MediaAccessError as error:
                 raise ToolError(str(error)) from error
+
         mcp.add_tool(async_wrapper)
     else:
+
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
                 return fn(*args, **kwargs)
             except MediaAccessError as error:
                 raise ToolError(str(error)) from error
+
         mcp.add_tool(wrapper)
     return fn
 
@@ -98,10 +116,7 @@ def list_configured_roots() -> str:
 @_tool
 def get_file_info(root_id: str, relative_path: str) -> str:
     """Read basic metadata for one regular media file."""
-    return json.dumps(
-        _get_media_service().get_file_info(root_id, relative_path),
-        ensure_ascii=False,
-    )
+    return json.dumps(_get_media_service().get_file_info(root_id, relative_path), ensure_ascii=False)
 
 
 @_tool
@@ -152,6 +167,19 @@ def get_media_stats(root_id: str) -> str:
     return json.dumps(_get_media_index().view.stats(root_id), ensure_ascii=False)
 
 
+@_tool
+def get_rename_candidates(root_id: str) -> str:
+    """Propose date-based names (yyyyMMdd-HHmmss.<original name>) for up to 10 files directly in yyyy/MM folders, from
+    embedded capture dates read with exiftool, and list up to 10 files whose capture month contradicts their folder.
+
+    Read-only: nothing is renamed; use rename_media_file to apply a proposal. Lists are current only when
+    `current` is true; they are computed after the root's first successful index pass.
+    """
+    if rename_candidates is None:
+        raise MediaConfigurationError("Rename candidates are not running.")
+    return json.dumps(rename_candidates.candidates(root_id), ensure_ascii=False)
+
+
 class HttpOptions(NamedTuple):
     host: str
     port: int
@@ -166,9 +194,7 @@ def _http_options() -> HttpOptions:
         raise MediaConfigurationError(f"MEDIA_MCP_PORT must be a TCP port number, got {port_text!r}.")
     allowed_hosts = [item.strip() for item in os.environ.get("MEDIA_MCP_ALLOWED_HOSTS", "").split(",") if item.strip()]
     security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=[*allowed_hosts, "127.0.0.1:*", "localhost:*", "[::1]:*"],
-        allowed_origins=[],
+        enable_dns_rebinding_protection=True, allowed_hosts=[*allowed_hosts, "127.0.0.1:*", "localhost:*", "[::1]:*"], allowed_origins=[]
     )
     return HttpOptions(host, int(port_text), security)
 

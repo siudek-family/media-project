@@ -7,18 +7,8 @@ from media_server.config import load_media_service, parse_media_configuration
 from media_server.errors import MediaConfigurationError
 
 
-def _write_config(
-    config_path: Path, media_root: Path, catalog_root: Path
-) -> None:
-    config_path.write_text(
-        json.dumps(
-            {
-                "media_roots": {"family": str(media_root)},
-                "catalog_root": str(catalog_root),
-            }
-        ),
-        encoding="utf-8",
-    )
+def _write_config(config_path: Path, media_root: Path, catalog_root: Path) -> None:
+    config_path.write_text(json.dumps({"media_roots": {"family": str(media_root)}, "catalog_root": str(catalog_root)}), encoding="utf-8")
 
 
 def test_loads_valid_config_with_existing_directories(tmp_path: Path) -> None:
@@ -38,12 +28,7 @@ def test_parses_paths_without_requiring_existing_directories(tmp_path: Path) -> 
     media_root = tmp_path / "media"
     catalog_root = tmp_path / "catalog"
 
-    config = parse_media_configuration(
-        {
-            "media_roots": {"family": str(media_root)},
-            "catalog_root": str(catalog_root),
-        }
-    )
+    config = parse_media_configuration({"media_roots": {"family": str(media_root)}, "catalog_root": str(catalog_root)})
 
     assert config.libraries.paths() == [media_root]
     assert config.libraries.ids() == ["family"]
@@ -55,24 +40,12 @@ def test_parses_paths_without_requiring_existing_directories(tmp_path: Path) -> 
     [
         ([], "must contain exactly"),
         ({"media_roots": {"family": "/media"}}, "must contain exactly"),
-        (
-            {"media_roots": {}, "catalog_root": "/catalog", "extra": True},
-            "must contain exactly",
-        ),
+        ({"media_roots": {}, "catalog_root": "/catalog", "extra": True}, "must contain exactly"),
         ({"media_roots": [], "catalog_root": "/catalog"}, "must be a JSON object"),
         ({"media_roots": {}, "catalog_root": "/catalog"}, "No media roots"),
-        (
-            {"media_roots": {"": "/media"}, "catalog_root": "/catalog"},
-            "non-empty string identifier",
-        ),
-        (
-            {"media_roots": {"family": 42}, "catalog_root": "/catalog"},
-            "string path",
-        ),
-        (
-            {"media_roots": {"family": "/media"}, "catalog_root": None},
-            "'catalog_root' must be a string path",
-        ),
+        ({"media_roots": {"": "/media"}, "catalog_root": "/catalog"}, "non-empty string identifier"),
+        ({"media_roots": {"family": 42}, "catalog_root": "/catalog"}, "string path"),
+        ({"media_roots": {"family": "/media"}, "catalog_root": None}, "'catalog_root' must be a string path"),
     ],
 )
 def test_rejects_invalid_configuration_structure(data: object, message: str) -> None:
@@ -84,19 +57,14 @@ def test_loader_rejects_empty_media_roots(tmp_path: Path) -> None:
     catalog_root = tmp_path / "catalog"
     catalog_root.mkdir()
     config_path = tmp_path / "config.json"
-    config_path.write_text(
-        json.dumps({"media_roots": {}, "catalog_root": str(catalog_root)}),
-        encoding="utf-8",
-    )
+    config_path.write_text(json.dumps({"media_roots": {}, "catalog_root": str(catalog_root)}), encoding="utf-8")
 
     with pytest.raises(MediaConfigurationError, match="No media roots"):
         load_media_service(config_path)
 
 
 @pytest.mark.parametrize("missing_directory", ["media", "catalog"])
-def test_fails_fast_when_configured_directory_is_missing(
-    tmp_path: Path, missing_directory: str
-) -> None:
+def test_fails_fast_when_configured_directory_is_missing(tmp_path: Path, missing_directory: str) -> None:
     media_root = tmp_path / "media"
     catalog_root = tmp_path / "catalog"
     media_root.mkdir()
@@ -120,10 +88,16 @@ def test_index_defaults_and_overrides(tmp_path: Path) -> None:
         assert config.index.reconcile_interval_seconds == settings.get("reconcile_interval_seconds", 60)
 
 
-@pytest.mark.parametrize("settings", [
-    None, [], {"extra": 1}, {"database_path": "/var/lib/index.sqlite3"},
-    *[{"reconcile_interval_seconds": value} for value in [True, False, None, "60", 0, -1, float("inf"), float("nan"), 10**1000]],
-])
+@pytest.mark.parametrize(
+    "settings",
+    [
+        None,
+        [],
+        {"extra": 1},
+        {"database_path": "/var/lib/index.sqlite3"},
+        *[{"reconcile_interval_seconds": value} for value in [True, False, None, "60", 0, -1, float("inf"), float("nan"), 10**1000]],
+    ],
+)
 def test_rejects_invalid_index_settings(settings: object) -> None:
     with pytest.raises(MediaConfigurationError, match="index"):
         parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "index": settings})
@@ -137,3 +111,15 @@ def test_loading_creates_no_index_state(tmp_path: Path) -> None:
     _write_config(config_path, media, catalog)
     load_media_service(config_path)
     assert sorted(path.name for path in tmp_path.iterdir()) == ["catalog", "config.json", "media"]
+
+
+def test_timezone_defaults_to_warsaw_and_accepts_iana_names() -> None:
+    data = {"media_roots": {"family": "/media"}, "catalog_root": "/catalog"}
+    assert parse_media_configuration(data).timezone.key == "Europe/Warsaw"
+    assert parse_media_configuration({**data, "timezone": "America/New_York"}).timezone.key == "America/New_York"
+
+
+@pytest.mark.parametrize("value", ["Mars/Olympus", "../etc/passwd", "", 1, None, True, ["Europe/Warsaw"]])
+def test_rejects_invalid_timezone(value: object) -> None:
+    with pytest.raises(MediaConfigurationError, match="timezone"):
+        parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "timezone": value})

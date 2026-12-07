@@ -3,10 +3,10 @@ name = "media-mcp"
 version = "0.1.0"
 description = "Local MCP server for a safely configured media collection"
 requires-python = ">=3.15"
-dependencies = ["mcp[cli]>=2.3,<3", "watchdog>=7,<8"]
+dependencies = ["mcp[cli]>=2.3,<3", "tzdata>=2025.1", "watchdog>=7,<8"]
 
 [project.optional-dependencies]
-dev = ["mypy", "pytest"]
+dev = ["mypy", "pytest", "ruff"]
 
 [build-system]
 requires = ["hatchling"]
@@ -21,3 +21,20 @@ media-mcp = "media_server.server:main"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py315"
+line-length = 140
+
+[tool.ruff.lint]
+select = ["E4", "E501", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+split-on-trailing-comma = false
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
+
+[tool.mypy]
+files = ["media_server"]
+strict = true

@@ -13,10 +13,14 @@ def is_link_or_reparse_point(path: Path) -> bool:
         file_stat = path.lstat()
     except FileNotFoundError:
         return False
+    return is_link_or_reparse_stat(file_stat)
 
+
+def is_link_or_reparse_stat(file_stat: os.stat_result) -> bool:
+    """Identify symbolic links and Windows reparse points from an lstat result."""
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
     attributes = getattr(file_stat, "st_file_attributes", 0)
-    return path.is_symlink() or bool(attributes & reparse_flag)
+    return stat.S_ISLNK(file_stat.st_mode) or bool(attributes & reparse_flag)
 
 
 def reject_link_components(path: Path) -> None:

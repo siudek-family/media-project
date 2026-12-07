@@ -10,11 +10,12 @@ The current server provides tools to:
 - calculate SHA-256 checksums;
 - create per-file JSON inventory records in a separate catalog directory;
 - rename files and move them between existing directories in the same root;
-- inspect automatic in-memory index status and collection statistics (file counts and bytes per media kind and extension).
+- inspect automatic in-memory index status and collection statistics (file counts and bytes per media kind and extension);
+- review proposed date-based names for files in `yyyy/MM` folders, and files whose capture date contradicts their folder.
 
-The server does not enumerate files: libraries are too large for listings to be useful to MCP clients, and users browse media files directly. Tools that work on one file take a relative path the client already knows.
+The server does not enumerate files: libraries are too large for listings to be useful to MCP clients, and users browse media files directly. Tools that work on one file take a relative path the client already knows. The one bounded exception is `get_rename_candidates`, which returns at most 10 + 10 selected paths for review.
 
-It does not read arbitrary file contents, delete or copy files, follow symbolic links/reparse points, create destination directories for move operations, or overwrite files. Directories containing `no_media.json` are excluded from inventory generation. Existing catalog records are preserved and reported as skipped. Rename and move tools execute immediately after validation; they do not have a separate confirmation step.
+It does not read arbitrary file contents (only embedded date metadata of rename candidates, see below), delete or copy files, follow symbolic links/reparse points, create destination directories for move operations, or overwrite files. Directories containing `no_media.json` are excluded from inventory generation. Existing catalog records are preserved and reported as skipped. Rename and move tools execute immediately after validation; they do not have a separate confirmation step.
 
 ### Configure and start
 
@@ -31,6 +32,8 @@ It does not read arbitrary file contents, delete or copy files, follow symbolic 
    ```
 
    The server validates at startup that every configured path is absolute, exists, and is a directory. It exits with an error if a directory is missing or if the catalog overlaps a media root. Create the catalog directory before starting the server.
+
+   The optional top-level `timezone` key names the IANA time zone (default `Europe/Warsaw`) used to express capture times that videos store in UTC as local time for rename candidates, for example `"timezone": "Europe/Warsaw"`. An unknown zone or a non-string value is a configuration error at startup.
 3. Grant the Windows account running VS Code only the filesystem permissions required for the configured media and catalog directories. Application path validation is not a replacement for operating-system ACL isolation.
 4. Start/restart `media-files` in VS Code. `.vscode/mcp.json` invokes `uv run --locked media-mcp` with `media-mcp/` as the working directory. `uv` creates `.venv` if missing, synchronizes the local package and its runtime dependencies from `uv.lock`, then starts the server over stdio. No manual environment setup or `pip` command is needed for normal use.
 
@@ -157,14 +160,54 @@ Existing filesystem tools still validate live paths, rather than trusting cached
 
 The background worker exists only during the server lifespan. Shutdown cancels further passes, stops change notifications, rejects pending updates, and joins the notification observer and the worker off the event loop. Cancellation does not mark a pass complete. A blocked operating-system filesystem call must return before cooperative shutdown can finish. Operational logs go to stderr; stdout remains exclusively MCP protocol traffic.
 
-### Run tests
+### Rename candidates
 
-From this `media-mcp/` folder, sync the development dependencies and run the tests and type checker with `uv`:
+The server proposes normalized names of the form `yyyyMMdd-HHmmss.<original name>` but never renames anything itself. Apply a proposal with `rename_media_file`.
+
+A file is a **candidate** when its root-relative path is exactly `yyyy/MM/<name>` (a four-digit year folder and a `01`–`12` month folder directly under the root, with the file directly inside) and its name does not already start with `yyyyMMdd-HHmmss.` or `yyyyMMdd-HHmmss-N.`. Candidates are chosen from the in-memory index by path alone. Other date formats in a name (such as `IMG_20200512_143015.jpg`) are kept unchanged after the prefix.
+
+For candidates only, the server reads the capture date with [exiftool](https://exiftool.org/), which must be installed (`libimage-exiftool-perl`; the `media-mcp` image and the dev container include it). Tags are tried in this order, and the first valid one wins:
+
+1. EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate` (iPhone videos), EXIF `CreateDate`;
+2. only as fallbacks: QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` (AVCHD `.MTS`), XMP `DateCreated`, PNG `CreationTime`.
+
+Zero dates (`0000:00:00 00:00:00`) and malformed values are skipped. Filesystem dates are never used, so a file without a usable tag (for example one whose metadata a messaging app stripped) appears in neither list. Times are local wall-clock times: values with or without an offset are used as written, and only QuickTime `CreateDate` and `MediaCreateDate`, which are stored in UTC, are converted to the configured `timezone` (default `Europe/Warsaw`).
+
+The proposed name is the capture time in 24-hour form, a dot and the original name with its final extension in lower case: `2020/05/IMG_1234.JPG` captured at 2020-05-12 14:30:15 becomes `20200512-143015.IMG_1234.jpg`. If that name is already taken in the folder (compared case-insensitively) or proposed for another file there, the lowest free suffix is used: `20200512-143015-1.IMG_1234.jpg`.
+
+A candidate whose capture year and month differ from its folder gets no name. It is listed as **misplaced** together with the folder that matches its capture date.
+
+Candidates are examined in relative-path order, and each list holds the first 10 matching files. A list is marked truncated when an 11th file matches; no total is reported. Reading stops once both lists are truncated, so the remaining candidates are not read. During a root's first computation, the lists found so far are returned with `state` `computing`. Lists are computed on a separate thread, never during directory traversal or notification handling. The first computation runs after a root's first successful pass in this process; after that, the lists are recomputed about 2 s after index changes settle (at most 10 s during a continuous burst). One persistent `exiftool -stay_open` process reads files in batches, and results are cached in memory by path, size and modification time, so unchanged files are not read again. Before each read, the path is checked like `get_file_info` (confinement, regular file, no links), and names containing line breaks are skipped.
+
+`get_rename_candidates(root_id)` returns:
+
+| Field | Meaning |
+| --- | --- |
+| `root_id` | The requested root. |
+| `state` | `pending` (not computed yet, e.g. during the first pass), `computing`, `ready`, or `unavailable` (exiftool cannot run or computation failed; see `error`). |
+| `index_revision`, `computed_revision` | The index revision now and the revision the lists were computed from (`null` before the first computation). |
+| `current` | True only when the lists are `ready`, the root is `verified` and no index change is waiting to be applied. |
+| `verified` | The index `verified` flag of the root. |
+| `rename_candidates` | Up to 10 entries with `relative_path`, `proposed_name`, `capture_time` (local, ISO 8601 without offset) and `source_tag` (the exiftool `group:tag` the date came from). |
+| `rename_candidates_truncated` | More files qualify than are listed. |
+| `misplaced` | Up to 10 entries with `relative_path`, `capture_time`, `expected_folder` (`yyyy/MM`) and `source_tag`. |
+| `misplaced_truncated` | More misplaced files exist than are listed. |
+| `error` | A root-relative explanation when `state` is `unavailable`, otherwise `null`. |
+
+If exiftool is missing, only this tool reports `unavailable`; indexing and every other tool keep working. Unknown roots fail explicitly. Lists may briefly mention a file that was just renamed or deleted; `rename_media_file` revalidates the live filesystem and never overwrites.
+
+### Development checks
+
+From this `media-mcp/` folder, sync the development dependencies and run linting, formatting checks, strict type checking, and tests with `uv`:
 
 ```sh
 uv sync --extra dev
+uv run ruff check media_server tests
+uv run ruff format --check media_server tests
+uv run mypy
 uv run pytest
-uv run mypy media_server
 ```
 
-The Dev Container installs `uv`; run the commands above to set up development dependencies. The test suite uses temporary directories and does not require access to the configured media collection.
+Use `uv run ruff check --fix media_server tests` to apply safe lint fixes and `uv run ruff format media_server tests` to format code. Ruff uses the repository's 140-character line limit; mypy checks production code in strict mode. GitHub Actions runs the same checks on pushes and pull requests that affect this package.
+
+The Dev Container installs `uv`; run the commands above to set up development dependencies. The test suite uses temporary directories and does not require access to the configured media collection. Tests that read real metadata need `exiftool` on `PATH` and are skipped without it.

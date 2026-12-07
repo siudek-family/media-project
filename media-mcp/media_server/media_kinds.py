@@ -8,10 +8,31 @@ MediaKind = Literal["image", "video", "audio", "other"]
 MEDIA_KINDS: tuple[MediaKind, ...] = ("image", "video", "audio", "other")
 
 _EXTENSIONS: dict[MediaKind, frozenset[str]] = {
-    "image": frozenset({
-        ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".heif", ".avif",
-        ".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf", ".srw", ".pef",
-    }),
+    "image": frozenset(
+        {
+            ".jpg",
+            ".jpeg",
+            ".png",
+            ".gif",
+            ".bmp",
+            ".tif",
+            ".tiff",
+            ".webp",
+            ".heic",
+            ".heif",
+            ".avif",
+            ".dng",
+            ".cr2",
+            ".cr3",
+            ".nef",
+            ".arw",
+            ".orf",
+            ".rw2",
+            ".raf",
+            ".srw",
+            ".pef",
+        }
+    ),
     "video": frozenset({".mp4", ".m4v", ".mov", ".avi", ".mkv", ".wmv", ".mpg", ".mpeg", ".mts", ".m2ts", ".3gp", ".webm", ".flv", ".vob"}),
     "audio": frozenset({".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma", ".aiff", ".aif", ".amr"}),
 }

@@ -48,33 +48,45 @@ def dispatch(*events) -> RecordingSink:
     return sink
 
 
-@pytest.mark.parametrize("event, expected", [
-    (FileCreatedEvent("/media/family/a.jpg"), [ChangeHint("family", "a.jpg", False)]),
-    (FileModifiedEvent("/media/family/album/a.jpg"), [ChangeHint("family", "album/a.jpg", False)]),
-    (FileClosedEvent("/media/family/a.jpg"), [ChangeHint("family", "a.jpg", False)]),
-    (FileAttribEvent("/media/family/a.jpg"), [ChangeHint("family", "a.jpg", False)]),
-    (FileDeletedEvent("/media/family/a.jpg"), [ChangeHint("family", "a.jpg", False)]),
-    (DirCreatedEvent("/media/family/album"), [ChangeHint("family", "album", True)]),
-    (DirDeletedEvent("/media/family/album"), [ChangeHint("family", "album", True)]),
-    (FileMovedEvent("/media/family/a", "/media/family/album/b"),
-     [ChangeHint("family", "a", False), ChangeHint("family", "album/b", False)]),
-    (DirMovedEvent("/media/family/old", "/media/family/new"),
-     [ChangeHint("family", "old", True), ChangeHint("family", "new", True)]),
-    (FileMovedEvent("/media/family/a", ""), [ChangeHint("family", "a", False)]),
-    (FileMovedEvent("/media/family/a", "/elsewhere/a"), [ChangeHint("family", "a", False)]),
-    (FileMovedEvent("/elsewhere/a", "/media/family/a"), [ChangeHint("family", "a", False)]),
-])
+@pytest.mark.parametrize(
+    "event, expected",
+    [
+        (FileCreatedEvent("/media/family/a.jpg"), [ChangeHint("family", "a.jpg", False)]),
+        (FileModifiedEvent("/media/family/album/a.jpg"), [ChangeHint("family", "album/a.jpg", False)]),
+        (FileClosedEvent("/media/family/a.jpg"), [ChangeHint("family", "a.jpg", False)]),
+        (FileAttribEvent("/media/family/a.jpg"), [ChangeHint("family", "a.jpg", False)]),
+        (FileDeletedEvent("/media/family/a.jpg"), [ChangeHint("family", "a.jpg", False)]),
+        (DirCreatedEvent("/media/family/album"), [ChangeHint("family", "album", True)]),
+        (DirDeletedEvent("/media/family/album"), [ChangeHint("family", "album", True)]),
+        (
+            FileMovedEvent("/media/family/a", "/media/family/album/b"),
+            [ChangeHint("family", "a", False), ChangeHint("family", "album/b", False)],
+        ),
+        (DirMovedEvent("/media/family/old", "/media/family/new"), [ChangeHint("family", "old", True), ChangeHint("family", "new", True)]),
+        (FileMovedEvent("/media/family/a", ""), [ChangeHint("family", "a", False)]),
+        (FileMovedEvent("/media/family/a", "/elsewhere/a"), [ChangeHint("family", "a", False)]),
+        (FileMovedEvent("/elsewhere/a", "/media/family/a"), [ChangeHint("family", "a", False)]),
+    ],
+)
 def test_events_become_root_relative_hints(event, expected: list[ChangeHint]) -> None:
     sink = dispatch(event)
     assert sink.hints == expected
     assert sink.lost == []
 
 
-@pytest.mark.parametrize("event", [
-    DirModifiedEvent("/media/family/album"), DirAttribEvent("/media/family/album"), DirModifiedEvent("/media/family"),
-    FileOpenedEvent("/media/family/a"), FileClosedNoWriteEvent("/media/family/a"),
-    FileCreatedEvent("/media/family-other/a"), FileCreatedEvent("/media/fam"), FileCreatedEvent("/elsewhere/a"),
-])
+@pytest.mark.parametrize(
+    "event",
+    [
+        DirModifiedEvent("/media/family/album"),
+        DirAttribEvent("/media/family/album"),
+        DirModifiedEvent("/media/family"),
+        FileOpenedEvent("/media/family/a"),
+        FileClosedNoWriteEvent("/media/family/a"),
+        FileCreatedEvent("/media/family-other/a"),
+        FileCreatedEvent("/media/fam"),
+        FileCreatedEvent("/elsewhere/a"),
+    ],
+)
 def test_uninformative_and_outside_events_are_dropped(event) -> None:
     sink = dispatch(event)
     assert sink.hints == []

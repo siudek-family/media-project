@@ -21,8 +21,9 @@ def wait_for(predicate, timeout: float = 5) -> None:
         threading.Event().wait(0.002)
 
 
-def make_coordinator(tmp_path: Path, roots: dict[str, Path] | None = None, interval: float = 60, batch: int = 1,
-                     debounce: float = 0.05) -> IndexCoordinator:
+def make_coordinator(
+    tmp_path: Path, roots: dict[str, Path] | None = None, interval: float = 60, batch: int = 1, debounce: float = 0.05
+) -> IndexCoordinator:
     if roots is None:
         root = tmp_path / "media"
         root.mkdir(exist_ok=True)
@@ -35,8 +36,10 @@ def make_coordinator(tmp_path: Path, roots: dict[str, Path] | None = None, inter
 
 def without_notifications(coordinator: IndexCoordinator, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise periodic reconciliation alone, as on a mount that delivers no change notifications."""
+
     def unavailable(root_id: str, root: Path) -> None:
         raise OSError("simulated: inotify watch limit reached")
+
     monkeypatch.setattr(coordinator.watcher, "watch", unavailable)
 
 
@@ -60,10 +63,12 @@ def test_automatic_incremental_discovery_and_periodic_cycles(tmp_path: Path, mon
     first_published, release = threading.Event(), threading.Event()
     original = coordinator.service.walk_index
     (tmp_path / "media" / "first").write_bytes(b"x")
+
     def walk(root_id: str, start: str = ""):
         yield from original(root_id, start)
         first_published.set()
         assert release.wait(5)
+
     monkeypatch.setattr(coordinator.service, "walk_index", walk)
     coordinator.start()
     try:
@@ -92,10 +97,12 @@ def test_pass_after_success_is_reconciling_and_stays_verified(tmp_path: Path, mo
         first = coordinator.view.status("family")["last_successful_reconciliation_at"]
         walking, release = threading.Event(), threading.Event()
         original = coordinator.service.walk_index
+
         def blocked(root_id: str, start: str = ""):
             yield from original(root_id, start)
             walking.set()
             assert release.wait(5)
+
         monkeypatch.setattr(coordinator.service, "walk_index", blocked)
         coordinator.request_reconciliation("family")
         assert walking.wait(5)
@@ -117,12 +124,14 @@ def test_interval_runs_after_a_cycle_that_outlasts_it(tmp_path: Path, monkeypatc
     started, release = threading.Event(), threading.Event()
     walks: list[float] = []
     original = coordinator.service.walk_index
+
     def slow_first(root_id: str, start: str = ""):
         walks.append(time.monotonic())
         yield from original(root_id, start)
         if not started.is_set():
             started.set()
             assert release.wait(5)
+
     monkeypatch.setattr(coordinator.service, "walk_index", slow_first)
     coordinator.start()
     try:
@@ -186,12 +195,14 @@ def test_incomplete_root_retains_records_and_other_roots_continue(tmp_path: Path
         historical = coordinator.view.status("one")["last_successful_reconciliation_at"]
         (one / "keep").unlink()
         original = coordinator.service.walk_index
+
         def failed(root_id: str, start: str = ""):
             if root_id == "one":
                 yield FileMetadata("observed", "observed", 1, "now")
                 yield IndexDiagnostic("one", "missing", "incomplete", "Simulated inaccessible directory.")
             else:
                 yield from original(root_id, start)
+
         monkeypatch.setattr(coordinator.service, "walk_index", failed)
         (two / "new").write_bytes(b"x")
         reconcile(coordinator, "two")
@@ -243,9 +254,7 @@ def pending(coordinator: IndexCoordinator) -> bool:
 
 @pytest.mark.parametrize("phase", ["observation", "pruning"])
 @pytest.mark.parametrize("operation", ["rename", "move"])
-def test_mutation_cannot_be_undone_by_older_batches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, operation: str,
-) -> None:
+def test_mutation_cannot_be_undone_by_older_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, operation: str) -> None:
     coordinator = make_coordinator(tmp_path)
     without_notifications(coordinator, monkeypatch)
     root = tmp_path / "media"
@@ -257,12 +266,14 @@ def test_mutation_cannot_be_undone_by_older_batches(
     pool = ThreadPoolExecutor(max_workers=1)
     if phase == "observation":
         original_walk = coordinator.service.walk_index
+
         def walk(root_id: str, start: str = ""):
             stale = coordinator.service.index_file_info(root_id, "source")
             paused.set()
             assert release.wait(5)
             yield stale
             yield from original_walk(root_id, start)
+
         monkeypatch.setattr(coordinator.service, "walk_index", walk)
     else:
         (root / destination).write_bytes(b"old")
@@ -272,12 +283,14 @@ def test_mutation_cannot_be_undone_by_older_batches(
             wait_for(lambda: ready(coordinator))
             (root / destination).unlink()
             original_paths = coordinator.view.paths
+
             def snapshot(root_id: str, prefix: str = ""):
                 result = original_paths(root_id, prefix)
                 if destination in result and not paused.is_set():
                     paused.set()
                     assert release.wait(5)
                 return result
+
             monkeypatch.setattr(coordinator.view, "paths", snapshot)
             coordinator.request_reconciliation()
         assert paused.wait(5)
@@ -308,10 +321,12 @@ def test_successful_pass_removes_unseen_paths_except_newer_mutations(tmp_path: P
         (root / "gone").unlink()
         paused, release = threading.Event(), threading.Event()
         original_walk = coordinator.service.walk_index
+
         def walk(root_id: str, start: str = ""):
             yield from original_walk(root_id, start)
             paused.set()
             assert release.wait(5)
+
         monkeypatch.setattr(coordinator.service, "walk_index", walk)
         coordinator.request_reconciliation()
         assert paused.wait(5)
@@ -338,14 +353,18 @@ def test_partial_success_keeps_filesystem_outcome_and_recovers(tmp_path: Path, m
     try:
         wait_for(lambda: ready(coordinator))
         original_walk = coordinator.service.walk_index
+
         def walk(root_id: str, start: str = ""):
             recovery.set()
             assert release.wait(5)
             yield from original_walk(root_id, start)
+
         monkeypatch.setattr(coordinator.service, "walk_index", walk)
         original_info = coordinator.service.index_file_info
+
         def info(*args):
             raise failure
+
         monkeypatch.setattr(coordinator.service, "index_file_info", info)
         coordinator.service.rename_media_file("family", "source", "destination")
         with pytest.raises(IndexMutationError, match="Filesystem operation succeeded but indexing failed"):
@@ -365,6 +384,7 @@ def test_partial_success_keeps_filesystem_outcome_and_recovers(tmp_path: Path, m
 
 
 # Live change notifications: a one-hour interval means every change below can only arrive through a notification.
+
 
 def live_coordinator(tmp_path: Path) -> IndexCoordinator:
     coordinator = make_coordinator(tmp_path, interval=3600, batch=4)
@@ -453,9 +473,11 @@ def test_hints_are_coalesced_and_debounced(tmp_path: Path, monkeypatch: pytest.M
     without_notifications(coordinator, monkeypatch)
     observed: list[str] = []
     original_info = coordinator.service.index_file_info
+
     def info(root_id: str, relative_path: str):
         observed.append(relative_path)
         return original_info(root_id, relative_path)
+
     monkeypatch.setattr(coordinator.service, "index_file_info", info)
     coordinator.start()
     try:
@@ -478,11 +500,13 @@ def test_unavailable_notifications_fall_back_per_root(tmp_path: Path, monkeypatc
     coordinator = make_coordinator(tmp_path, {"live": live, "polled": polled}, interval=0.3)
     original_watch = coordinator.watcher.watch
     attempts: list[str] = []
+
     def watch(root_id: str, root: Path) -> None:
         attempts.append(root_id)
         if root_id == "polled":
             raise OSError("simulated: inotify watch limit reached")
         original_watch(root_id, root)
+
     monkeypatch.setattr(coordinator.watcher, "watch", watch)
     coordinator.start()
     try:

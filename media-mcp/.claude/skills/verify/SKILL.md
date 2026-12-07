@@ -25,4 +25,4 @@ Gotchas:
 - `drive.py` launches with `python -c` and `cwd=<pkg>` so the sandbox copy shadows the editable install. Check the `[server module]` stderr line.
 - The `media-files` MCP server attached to Claude Code runs the built container image, not the working tree, so it can't verify uncommitted changes.
 - The index is memory-only, so nothing is written beside `config.json`. `happy` uses a one-hour `reconcile_interval_seconds`, so the `sub/live.jpg` probe passes only through live change notifications. Against a pre-in-memory baseline, `index.database_path` (the `unknown-index-key` case) is still accepted and `live_notifications` is missing, so expect those diffs.
-- Some files use CRLF (`filesystem.py`, `tests/test_filesystem.py`). Edit them byte-safely.
+- `happy` also drives `get_rename_candidates` on a `dated` root whose PNGs get EXIF dates from `exiftool`, so exiftool must be on `PATH`. Baselines from before rename candidates have no such tool and no `timezone` key (the `bad-timezone` case starts there), so expect those diffs.
