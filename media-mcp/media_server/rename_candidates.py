@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from media_server.errors import MediaAccessError
 from media_server.exiftool import ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
-from media_server.index import FileMetadata, IndexView
+from media_server.media_index import FileMetadata, IndexView
 from media_server.normalization import (
     Candidate,
     CandidateLists,

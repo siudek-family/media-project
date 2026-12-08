@@ -13,9 +13,9 @@ from mcp.server.transport_security import TransportSecuritySettings
 from media_server import exiftool, server
 from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
-from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic, IndexView
-from media_server.index_coordinator import IndexCoordinator, IndexMutationError
 from media_server.libraries import Libraries
+from media_server.media_index import FileMetadata, IndexView, MediaIndexConfiguration, MediaIndexDiagnostic
+from media_server.media_index_reconciler import MediaIndexMutationError, MediaIndexReconciler
 from tests.media_fixtures import requires_exiftool, write_png
 
 
@@ -30,7 +30,7 @@ def index_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MediaFileS
     root.mkdir()
     catalog.mkdir()
     service = MediaFileService(Libraries({"family": root}), catalog)
-    service.index_configuration = IndexConfiguration()
+    service.index_configuration = MediaIndexConfiguration()
     monkeypatch.setattr(server, "media_service", service)
     monkeypatch.setattr(server, "media_index", None)
     monkeypatch.setattr(server, "rename_candidates", None)
@@ -123,14 +123,14 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
         release.set()
         await asyncio.wait_for(shutdown, 5)
         if pending_command is not None:
-            with pytest.raises(IndexMutationError, match="worker stopped"):
+            with pytest.raises(MediaIndexMutationError, match="worker stopped"):
                 await pending_command
         assert not coordinator.running
         assert server.media_index is None
         if phase != "waiting":
             assert coordinator.view.status("family")["verified"] is False
             assert coordinator.view.status("family")["last_successful_reconciliation_at"] is None
-        with pytest.raises(IndexMutationError, match="unavailable"):
+        with pytest.raises(MediaIndexMutationError, match="unavailable"):
             coordinator.acknowledge_mutation("family", "source", "dest")
         assert not any(thread.name == "media-index" for thread in threading.enumerate())
         assert sorted(path.name for path in tmp_path.iterdir()) == ["catalog", "media"]
@@ -213,7 +213,7 @@ def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.
     view.activity("family", "ready", verified=True, timestamp="historical")
     assert json.loads(server.get_media_index_status("family"))["verified"] is True
     for state in ("scanning", "degraded", "error"):
-        error = IndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
+        error = MediaIndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
         view.activity("family", state, errors=(error,))
         for tool in (server.get_media_index_status, server.get_media_stats):
             status = json.loads(tool("family"))
@@ -277,16 +277,16 @@ async def test_session_cancelled_during_index_start_leaves_no_running_worker(
     index_service: MediaFileService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started, release = threading.Event(), threading.Event()
-    coordinators: list[IndexCoordinator] = []
-    original_start = IndexCoordinator.start
+    coordinators: list[MediaIndexReconciler] = []
+    original_start = MediaIndexReconciler.start
 
-    def start(self: IndexCoordinator) -> None:
+    def start(self: MediaIndexReconciler) -> None:
         coordinators.append(self)
         started.set()
         assert release.wait(5)
         original_start(self)
 
-    monkeypatch.setattr(IndexCoordinator, "start", start)
+    monkeypatch.setattr(MediaIndexReconciler, "start", start)
 
     async def session() -> None:
         async with server.index_lifespan(server.mcp):
@@ -317,7 +317,7 @@ async def test_media_errors_reach_the_client_but_unexpected_errors_stay_hidden(m
         "media_index",
         SimpleNamespace(
             view=SimpleNamespace(
-                status=fail("Filesystem operation succeeded but indexing failed. Do not blindly retry.", IndexMutationError),
+                status=fail("Filesystem operation succeeded but indexing failed. Do not blindly retry.", MediaIndexMutationError),
                 stats=fail("/secret/host/path", RuntimeError),
             )
         ),
@@ -328,7 +328,7 @@ async def test_media_errors_reach_the_client_but_unexpected_errors_stay_hidden(m
     with pytest.raises(ToolError) as hidden:
         await server.mcp.call_tool("get_media_stats", {"root_id": "family"})
     assert "/secret/host/path" not in str(hidden.value)
-    with pytest.raises(IndexMutationError):
+    with pytest.raises(MediaIndexMutationError):
         server.get_media_index_status("family")
 
 

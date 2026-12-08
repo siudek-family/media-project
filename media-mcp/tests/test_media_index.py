@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from media_server.errors import MediaConfigurationError
-from media_server.index import FileMetadata, IndexDiagnostic, IndexView
+from media_server.media_index import FileMetadata, IndexView, MediaIndexDiagnostic
 from media_server.media_kinds import extension_of, kind_of
 
 
@@ -66,7 +66,7 @@ def test_record_accessor_and_status_states() -> None:
     assert view.record("family", "missing") is None
     with pytest.raises(MediaConfigurationError, match="Unknown media root"):
         view.record("other", "a")
-    failure = IndexDiagnostic("family", "nested", "mutation_failed", "Indexing failed.")
+    failure = MediaIndexDiagnostic("family", "nested", "mutation_failed", "Indexing failed.")
     view.activity("family", "error", errors=(failure,))
     view.activity("family", "scanning")
     view.activity("family", "degraded")
@@ -98,7 +98,7 @@ def test_reconciling_pass_that_does_not_succeed_drops_verification() -> None:
     view = IndexView(["family"])
     view.activity("family", "ready", verified=True, timestamp="first")
     view.begin_pass("family")
-    rejected = IndexDiagnostic("family", "nested", "access_denied", "Directory could not be enumerated.")
+    rejected = MediaIndexDiagnostic("family", "nested", "access_denied", "Directory could not be enumerated.")
     view.activity("family", "degraded", errors=(rejected,))
     status = view.status("family")
     assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("degraded", False, "first")
@@ -111,7 +111,7 @@ def test_reconciling_pass_that_does_not_succeed_drops_verification() -> None:
 def test_pass_in_error_state_keeps_the_error() -> None:
     view = IndexView(["family"])
     view.activity("family", "ready", verified=True, timestamp="first")
-    failure = IndexDiagnostic("family", "nested", "mutation_failed", "Indexing failed.")
+    failure = MediaIndexDiagnostic("family", "nested", "mutation_failed", "Indexing failed.")
     view.activity("family", "error", errors=(failure,))
     view.begin_pass("family")
     status = view.status("family")

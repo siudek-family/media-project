@@ -19,12 +19,12 @@ from media_server.config import load_media_service
 from media_server.errors import MediaAccessError, MediaConfigurationError, NamingRuleViolation
 from media_server.exiftool import ExiftoolClient, ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
-from media_server.index_coordinator import IndexCoordinator
+from media_server.media_index_reconciler import MediaIndexReconciler
 from media_server.normalization import CaptureDate, required_name
 from media_server.rename_candidates import CandidateWorker, CaptureDateReader
 
 media_service: MediaFileService | None = None
-media_index: IndexCoordinator | None = None
+media_index: MediaIndexReconciler | None = None
 rename_candidates: CandidateWorker | None = None
 capture_dates: CaptureDateReader | None = None
 
@@ -39,7 +39,7 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
     service = _get_media_service()
     if service.index_configuration is None:
         raise MediaConfigurationError("Media index configuration is not loaded.")
-    coordinator = IndexCoordinator(service, service.index_configuration)
+    coordinator = MediaIndexReconciler(service, service.index_configuration)
     exiftool = ExiftoolClient()
     # Subscribed to the view before indexing starts, so the first verified pass triggers the first computation.
     reader = CaptureDateReader(service, exiftool, service.timezone)
@@ -105,7 +105,7 @@ def _get_media_service() -> MediaFileService:
     return media_service
 
 
-def _get_media_index() -> IndexCoordinator:
+def _get_media_index() -> MediaIndexReconciler:
     if media_index is None:
         raise MediaConfigurationError("Media index is not running.")
     return media_index

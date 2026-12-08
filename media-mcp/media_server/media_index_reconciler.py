@@ -12,16 +12,16 @@ from datetime import datetime, timezone
 
 from media_server.errors import MediaAccessError
 from media_server.filesystem import MediaFileService
-from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic, IndexView
+from media_server.media_index import FileMetadata, IndexView, MediaIndexConfiguration, MediaIndexDiagnostic
 
 logger = logging.getLogger(__name__)
 
 
-class IndexMutationError(MediaAccessError):
+class MediaIndexMutationError(MediaAccessError):
     """The filesystem changed but the index acknowledgment failed."""
 
 
-class IndexStartupError(Exception):
+class MediaIndexStartupError(Exception):
     """The index worker could not start."""
 
 
@@ -33,10 +33,10 @@ class MutationCommand:
     result: Future[None] = field(default_factory=Future)
 
 
-class IndexCoordinator:
+class MediaIndexReconciler:
     """The worker thread is the only writer of the view; mutations reach it through one queue."""
 
-    def __init__(self, service: MediaFileService, configuration: IndexConfiguration, batch_size: int = 128) -> None:
+    def __init__(self, service: MediaFileService, configuration: MediaIndexConfiguration, batch_size: int = 128) -> None:
         if batch_size < 1:
             raise ValueError("Index batch size must be positive.")
         self.service = service
@@ -68,7 +68,7 @@ class IndexCoordinator:
         self._started.wait()
         if self._startup_error is not None:
             self._thread.join()
-            raise IndexStartupError("Media index startup failed; see stderr for details.") from self._startup_error
+            raise MediaIndexStartupError("Media index startup failed; see stderr for details.") from self._startup_error
 
     def stop(self) -> None:
         with self._queue_lock:
@@ -94,13 +94,13 @@ class IndexCoordinator:
     def acknowledge_mutation(self, root_id: str, source: str, destination: str) -> None:
         command = MutationCommand(root_id, source, destination)
         if not self._enqueue(command):
-            raise IndexMutationError(
+            raise MediaIndexMutationError(
                 "Filesystem operation succeeded but indexing failed: index worker is unavailable. Do not blindly retry."
             )
         command.result.result()
 
     def _error(self, root_id: str, code: str, message: str, path: str = ".") -> None:
-        self.view.activity(root_id, "error", errors=(IndexDiagnostic(root_id, path, code, message),))
+        self.view.activity(root_id, "error", errors=(MediaIndexDiagnostic(root_id, path, code, message),))
 
     # Worker-side queue handling.
     def _checkpoint(self) -> bool:
@@ -132,14 +132,14 @@ class IndexCoordinator:
             self._error(command.root_id, "mutation_failed", "Filesystem operation completed, but indexing failed.", command.destination)
             self.request_reconciliation(command.root_id)
             command.result.set_exception(
-                IndexMutationError(
+                MediaIndexMutationError(
                     "Filesystem operation succeeded but indexing failed. The file remains at the destination; "
                     "reconciliation will retry indexing. Do not blindly retry the filesystem operation."
                 )
             )
         except Exception:
             command.result.set_exception(
-                IndexMutationError("Filesystem operation succeeded but indexing failed: index worker failed. Do not blindly retry.")
+                MediaIndexMutationError("Filesystem operation succeeded but indexing failed: index worker failed. Do not blindly retry.")
             )
             raise
         else:
@@ -164,7 +164,7 @@ class IndexCoordinator:
 
     def _scan(self, root_id: str) -> None:
         epoch = self._epoch
-        errors: list[IndexDiagnostic] = []
+        errors: list[MediaIndexDiagnostic] = []
         error_count = 0
         seen: set[str] = set()
         self.view.begin_pass(root_id)
@@ -179,7 +179,7 @@ class IndexCoordinator:
                     if isinstance(observation, FileMetadata):
                         seen.add(observation.relative_path)
                         batch.append(observation)
-                    elif isinstance(observation, IndexDiagnostic):
+                    elif isinstance(observation, MediaIndexDiagnostic):
                         error_count += 1
                         if len(errors) < 100:
                             errors.append(observation)
@@ -200,7 +200,7 @@ class IndexCoordinator:
             if errors:
                 if error_count > len(errors):
                     errors.append(
-                        IndexDiagnostic(root_id, ".", "more_errors", f"{error_count - len(errors)} additional observations failed.")
+                        MediaIndexDiagnostic(root_id, ".", "more_errors", f"{error_count - len(errors)} additional observations failed.")
                     )
                 self.view.activity(root_id, "degraded", errors=tuple(errors))
                 return
@@ -216,7 +216,7 @@ class IndexCoordinator:
             self._invalidations.clear()
             if self._stop.is_set():
                 self.view.activity(
-                    root_id, "degraded", errors=(IndexDiagnostic(root_id, ".", "cancelled", "Reconciliation was cancelled."),)
+                    root_id, "degraded", errors=(MediaIndexDiagnostic(root_id, ".", "cancelled", "Reconciliation was cancelled."),)
                 )
 
     def _due_roots(self) -> tuple[list[str], bool]:
@@ -274,6 +274,8 @@ class IndexCoordinator:
                 self._commands.clear()
             for command in pending:
                 command.result.set_exception(
-                    IndexMutationError("Filesystem operation succeeded but indexing failed: index worker stopped. Do not blindly retry.")
+                    MediaIndexMutationError(
+                        "Filesystem operation succeeded but indexing failed: index worker stopped. Do not blindly retry."
+                    )
                 )
             self._started.set()

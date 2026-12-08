@@ -9,8 +9,8 @@ import pytest
 from media_server.errors import MediaConfigurationError
 from media_server.exiftool import ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
-from media_server.index import FileMetadata, IndexView
 from media_server.libraries import Libraries
+from media_server.media_index import FileMetadata, IndexView
 from media_server.normalization import candidate
 from media_server.rename_candidates import CandidateWorker, CaptureDateReader
 

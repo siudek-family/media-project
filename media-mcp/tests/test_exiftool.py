@@ -8,8 +8,8 @@ import pytest
 from media_server.errors import InvalidMediaPath
 from media_server.exiftool import ExiftoolClient, ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
-from media_server.index import FileMetadata
 from media_server.libraries import Libraries
+from media_server.media_index import FileMetadata
 from media_server.normalization import CaptureDate, candidate
 from media_server.rename_candidates import CaptureDateReader
 from tests.media_fixtures import requires_exiftool, write_mp4, write_png

@@ -15,7 +15,7 @@ EXTENSION_LIMIT = 50
 
 
 @dataclass(frozen=True)
-class IndexConfiguration:
+class MediaIndexConfiguration:
     reconcile_interval_seconds: float = 60
 
 
@@ -28,14 +28,14 @@ class FileMetadata:
 
 
 @dataclass(frozen=True)
-class IndexDiagnostic:
+class MediaIndexDiagnostic:
     root_id: str
     relative_path: str
     code: str
     message: str
 
 
-IndexState = Literal["scanning", "reconciling", "ready", "degraded", "error"]
+MediaIndexState = Literal["scanning", "reconciling", "ready", "degraded", "error"]
 
 
 @dataclass
@@ -49,10 +49,10 @@ class RootView:
     records: dict[str, FileMetadata] = field(default_factory=dict)
     keys: list[str] = field(default_factory=list)
     revision: int = 0
-    state: IndexState = "scanning"
+    state: MediaIndexState = "scanning"
     verified: bool = False
     last_success: str | None = None
-    errors: tuple[IndexDiagnostic, ...] = ()
+    errors: tuple[MediaIndexDiagnostic, ...] = ()
     extensions: dict[str, ExtensionTotals] = field(default_factory=dict)
 
 
@@ -170,9 +170,9 @@ class IndexView:
     def activity(
         self,
         root_id: str,
-        state: IndexState,
+        state: MediaIndexState,
         verified: bool = False,
-        errors: tuple[IndexDiagnostic, ...] = (),
+        errors: tuple[MediaIndexDiagnostic, ...] = (),
         timestamp: str | None = None,
     ) -> None:
         with self._lock:
