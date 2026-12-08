@@ -13,8 +13,8 @@ from typing import Any, Generator, Iterator
 from zoneinfo import ZoneInfo
 
 from media_server.errors import InvalidMediaPath, MediaAccessError, MediaConfigurationError
-from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic
 from media_server.libraries import Libraries
+from media_server.media_index import FileMetadata, MediaIndexConfiguration, MediaIndexDiagnostic
 from media_server.paths import is_link_or_reparse_point, is_link_or_reparse_stat, is_within, reject_link_components
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ class MediaFileService:
     """Expose filesystem operations limited to explicit media roots."""
 
     def __init__(self, libraries: Libraries, inventory_dir: Path) -> None:
-        self.index_configuration: IndexConfiguration | None = None
+        self.index_configuration: MediaIndexConfiguration | None = None
         self.timezone: ZoneInfo = ZoneInfo("Europe/Warsaw")
         self._libraries = libraries
         self._inventory_dir = Path(inventory_dir)
@@ -233,7 +233,7 @@ class MediaFileService:
             directory = directory.parent
         return FileMetadata(**self._file_record(path, path.relative_to(root)))
 
-    def walk_index(self, root_id: str, start: str = "") -> Generator[FileMetadata | IndexDiagnostic | None, None, None]:
+    def walk_index(self, root_id: str, start: str = "") -> Generator[FileMetadata | MediaIndexDiagnostic | None, None, None]:
         """Yield metadata, incomplete observations, and cooperative directory boundaries.
 
         A non-empty start limits the walk to that relative directory's subtree. A start that is missing, not a
@@ -243,7 +243,7 @@ class MediaFileService:
             root = self._libraries.resolve(root_id)
         except (OSError, MediaAccessError) as error:
             logging.getLogger(__name__).warning("Index root %s unavailable: %s", root_id, error)
-            yield IndexDiagnostic(root_id, ".", "unavailable", "Media root is unavailable or unsafe.")
+            yield MediaIndexDiagnostic(root_id, ".", "unavailable", "Media root is unavailable or unsafe.")
             return
         top = root
         if start:
@@ -262,7 +262,7 @@ class MediaFileService:
                 return
             except (OSError, MediaAccessError) as error:
                 logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, start, error)
-                yield IndexDiagnostic(root_id, start, "incomplete", "Directory observation failed or the path is unsafe.")
+                yield MediaIndexDiagnostic(root_id, start, "incomplete", "Directory observation failed or the path is unsafe.")
                 return
         # Every directory on the stack was observed as a real directory (not a link or reparse point) inside the root,
         # either above or as an entry of its parent, so entries need one lstat each instead of re-validating every
@@ -284,7 +284,7 @@ class MediaFileService:
                     yield None
                     continue
                 logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, relative or ".", error)
-                yield IndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
+                yield MediaIndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
                 continue
             observed: list[tuple[os.DirEntry[str], os.stat_result | BaseException]] = []
             excluded = False
@@ -310,7 +310,7 @@ class MediaFileService:
                 if isinstance(entry_stat, BaseException) or is_link_or_reparse_stat(entry_stat):
                     reason = entry_stat if isinstance(entry_stat, BaseException) else "link or reparse point"
                     logging.getLogger(__name__).warning("Index observation %s/%s failed: %s", root_id, relative_path, reason)
-                    yield IndexDiagnostic(root_id, relative_path, "incomplete", "File observation failed or the path is unsafe.")
+                    yield MediaIndexDiagnostic(root_id, relative_path, "incomplete", "File observation failed or the path is unsafe.")
                 elif stat.S_ISDIR(entry_stat.st_mode):
                     pending.append((Path(entry.path), relative_path))
                     yield None

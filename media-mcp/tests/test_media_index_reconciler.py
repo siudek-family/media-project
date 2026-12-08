@@ -7,9 +7,9 @@ import pytest
 
 from media_server.errors import MediaAccessError
 from media_server.filesystem import MediaFileService
-from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic
-from media_server.index_coordinator import IndexCoordinator, IndexMutationError
 from media_server.libraries import Libraries
+from media_server.media_index import FileMetadata, MediaIndexConfiguration, MediaIndexDiagnostic
+from media_server.media_index_reconciler import MediaIndexMutationError, MediaIndexReconciler
 
 
 def wait_for(predicate, timeout: float = 5) -> None:
@@ -20,7 +20,7 @@ def wait_for(predicate, timeout: float = 5) -> None:
         threading.Event().wait(0.002)
 
 
-def make_coordinator(tmp_path: Path, roots: dict[str, Path] | None = None, interval: float = 60, batch: int = 1) -> IndexCoordinator:
+def make_coordinator(tmp_path: Path, roots: dict[str, Path] | None = None, interval: float = 60, batch: int = 1) -> MediaIndexReconciler:
     if roots is None:
         root = tmp_path / "media"
         root.mkdir(exist_ok=True)
@@ -28,18 +28,18 @@ def make_coordinator(tmp_path: Path, roots: dict[str, Path] | None = None, inter
     catalog = tmp_path / "catalog"
     catalog.mkdir(exist_ok=True)
     service = MediaFileService(Libraries(roots), catalog)
-    return IndexCoordinator(service, IndexConfiguration(interval), batch)
+    return MediaIndexReconciler(service, MediaIndexConfiguration(interval), batch)
 
 
-def paths(coordinator: IndexCoordinator, root: str = "family") -> list[str]:
+def paths(coordinator: MediaIndexReconciler, root: str = "family") -> list[str]:
     return coordinator.view.paths(root)
 
 
-def ready(coordinator: IndexCoordinator, root: str = "family") -> bool:
+def ready(coordinator: MediaIndexReconciler, root: str = "family") -> bool:
     return coordinator.view.status(root)["state"] == "ready"
 
 
-def reconcile(coordinator: IndexCoordinator, root: str = "family") -> None:
+def reconcile(coordinator: MediaIndexReconciler, root: str = "family") -> None:
     old = coordinator.view.status(root)["last_successful_reconciliation_at"]
     coordinator.request_reconciliation()
     wait_for(lambda: ready(coordinator, root) and coordinator.view.status(root)["last_successful_reconciliation_at"] != old)
@@ -180,7 +180,7 @@ def test_incomplete_root_retains_records_and_other_roots_continue(tmp_path: Path
         def failed(root_id: str, start: str = ""):
             if root_id == "one":
                 yield FileMetadata("observed", "observed", 1, "now")
-                yield IndexDiagnostic("one", "missing", "incomplete", "Simulated inaccessible directory.")
+                yield MediaIndexDiagnostic("one", "missing", "incomplete", "Simulated inaccessible directory.")
             else:
                 yield from original(root_id, start)
 
@@ -227,7 +227,7 @@ def test_acknowledged_rename_and_moves_change_eligibility(tmp_path: Path) -> Non
         coordinator.stop()
 
 
-def pending(coordinator: IndexCoordinator) -> bool:
+def pending(coordinator: MediaIndexReconciler) -> bool:
     with coordinator._queue_lock:
         return bool(coordinator._commands)
 
@@ -345,7 +345,7 @@ def test_partial_success_keeps_filesystem_outcome_and_recovers(tmp_path: Path, m
 
         monkeypatch.setattr(coordinator.service, "index_file_info", info)
         coordinator.service.rename_media_file("family", "source", "destination")
-        with pytest.raises(IndexMutationError, match="Filesystem operation succeeded but indexing failed"):
+        with pytest.raises(MediaIndexMutationError, match="Filesystem operation succeeded but indexing failed"):
             coordinator.acknowledge_mutation("family", "source", "destination")
         assert recovery.wait(5)
         assert paths(coordinator) == ["source"]
@@ -368,6 +368,46 @@ def test_shutdown_stops_worker(tmp_path: Path) -> None:
     coordinator.stop()
     assert not coordinator.running
     assert not any(thread.name == "media-index" for thread in threading.enumerate())
-    with pytest.raises(IndexMutationError, match="unavailable"):
+    with pytest.raises(MediaIndexMutationError, match="unavailable"):
         coordinator.acknowledge_mutation("family", "source", "destination")
     assert not coordinator._commands
+
+
+def test_mutation_on_one_root_during_another_roots_pass_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    (one / "source").write_bytes(b"x")
+    (two / "file").write_bytes(b"x")
+    coordinator = make_coordinator(tmp_path, {"one": one, "two": two})
+    paused, release = threading.Event(), threading.Event()
+    coordinator.start()
+    try:
+        wait_for(lambda: ready(coordinator, "one") and ready(coordinator, "two"))
+        original_walk = coordinator.service.walk_index
+
+        def walk(root_id: str, start: str = ""):
+            if root_id == "two":
+                yield from original_walk(root_id, start)
+                paused.set()
+                assert release.wait(5)
+            else:
+                yield from original_walk(root_id, start)
+
+        monkeypatch.setattr(coordinator.service, "walk_index", walk)
+        coordinator.request_reconciliation("two")
+        assert paused.wait(5)
+        # Root "one" is mutated while root "two" is in its pass; the end of that pass must not touch "one".
+        coordinator.service.rename_media_file("one", "source", "destination")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            acknowledgement = pool.submit(coordinator.acknowledge_mutation, "one", "source", "destination")
+            wait_for(lambda: pending(coordinator))
+            release.set()
+            acknowledgement.result(timeout=5)
+        wait_for(lambda: ready(coordinator, "two"))
+        reconcile(coordinator, "one")
+        assert paths(coordinator, "one") == ["destination"]
+        assert paths(coordinator, "two") == ["file"]
+    finally:
+        release.set()
+        coordinator.stop()

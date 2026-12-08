@@ -10,8 +10,8 @@ import pytest
 from media_server import filesystem, paths
 from media_server.errors import InvalidMediaPath, MediaConfigurationError
 from media_server.filesystem import MediaFileService
-from media_server.index import FileMetadata, IndexDiagnostic
 from media_server.libraries import Libraries
+from media_server.media_index import FileMetadata, MediaIndexDiagnostic
 
 
 @pytest.fixture
@@ -229,7 +229,7 @@ def test_read_only_index_traversal_and_ancestor_eligibility(
     monkeypatch.setattr(service, "compute_checksum", lambda *args: pytest.fail("Index must not compute checksums"))
     observations = list(service.walk_index("family"))
     assert {item.relative_path for item in observations if isinstance(item, FileMetadata)} == {"extensionless", "anything.arbitrary"}
-    assert not any(isinstance(item, IndexDiagnostic) for item in observations)
+    assert not any(isinstance(item, MediaIndexDiagnostic) for item in observations)
     assert service.index_file_info("family", "excluded/nested/secret") is None
     assert not (tmp_path / "catalog").exists()
 
@@ -268,15 +268,15 @@ def test_index_reports_incomplete_paths_and_continues(
         monkeypatch.setattr(filesystem, "is_link_or_reparse_stat", lambda result: result.st_ino == bad_inode or original_check(result))
     observations = list(service.walk_index("family"))
     assert "good" in {item.relative_path for item in observations if isinstance(item, FileMetadata)}
-    errors = [item for item in observations if isinstance(item, IndexDiagnostic)]
+    errors = [item for item in observations if isinstance(item, MediaIndexDiagnostic)]
     assert errors
     assert all(str(tmp_path) not in item.message for item in errors)
 
 
-def _walk(service: MediaFileService, start: str) -> tuple[list[str], list[IndexDiagnostic]]:
+def _walk(service: MediaFileService, start: str) -> tuple[list[str], list[MediaIndexDiagnostic]]:
     observations = list(service.walk_index("family", start))
     files = sorted(item.relative_path for item in observations if isinstance(item, FileMetadata))
-    return files, [item for item in observations if isinstance(item, IndexDiagnostic)]
+    return files, [item for item in observations if isinstance(item, MediaIndexDiagnostic)]
 
 
 def test_subtree_walk_enumerates_only_the_start_directory(service: MediaFileService, tmp_path: Path) -> None:

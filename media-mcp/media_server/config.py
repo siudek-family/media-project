@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
-from media_server.index import IndexConfiguration
 from media_server.libraries import Libraries
+from media_server.media_index import MediaIndexConfiguration
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
 DEFAULT_TIMEZONE = "Europe/Warsaw"
@@ -23,7 +23,7 @@ class MediaConfiguration:
 
     libraries: Libraries
     inventory_dir: Path
-    index: IndexConfiguration
+    index: MediaIndexConfiguration
     timezone: ZoneInfo = ZoneInfo(DEFAULT_TIMEZONE)
 
 
@@ -70,7 +70,7 @@ def parse_media_configuration(data: object) -> MediaConfiguration:
     except OverflowError as error:
         raise MediaConfigurationError("'index.reconcile_interval_seconds' must be a positive finite number.") from error
     zone = _parse_timezone(data.get("timezone", DEFAULT_TIMEZONE))
-    return MediaConfiguration(libraries, Path(inventory_path), IndexConfiguration(seconds), zone)
+    return MediaConfiguration(libraries, Path(inventory_path), MediaIndexConfiguration(seconds), zone)
 
 
 def _parse_timezone(raw: JsonValue) -> ZoneInfo:

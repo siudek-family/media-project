@@ -6,22 +6,60 @@ import logging
 import threading
 import time
 from collections import deque
+from collections.abc import Generator
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Protocol
 
 from media_server.errors import MediaAccessError
-from media_server.filesystem import MediaFileService
-from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic, IndexView
+from media_server.knowledge import (
+    AcknowledgeMutation,
+    ErrorsAbsorbed,
+    FilesForgotten,
+    FilesLearned,
+    FilesObserved,
+    FilesUpdated,
+    ForgetProtections,
+    KnowledgeBase,
+    KnowledgeMessage,
+    MutationFailureMarked,
+    MutationNotIndexed,
+    PassCancelled,
+    PassCompleted,
+    PassFailed,
+    PassIncomplete,
+    PassOpened,
+    PassStarted,
+    PassSucceeded,
+    PathsObservedAbsent,
+    PathsProtected,
+    ProtectionsForgotten,
+    ReconciliationNeeded,
+    RevisionAdvanced,
+    StateChanged,
+    WorkerFailed,
+)
+from media_server.media_index import FileMetadata, MediaIndexConfiguration, MediaIndexDiagnostic
 
 logger = logging.getLogger(__name__)
 
 
-class IndexMutationError(MediaAccessError):
+class FilesystemObserver(Protocol):
+    """The filesystem side of the index: what roots exist, walking a root and observing one path. Satisfied by MediaFileService."""
+
+    def configured_roots(self) -> list[dict[str, str]]: ...
+
+    def walk_index(self, root_id: str, start: str = "") -> Generator[FileMetadata | MediaIndexDiagnostic | None, None, None]: ...
+
+    def index_file_info(self, root_id: str, relative_path: str) -> FileMetadata | None: ...
+
+
+class MediaIndexMutationError(MediaAccessError):
     """The filesystem changed but the index acknowledgment failed."""
 
 
-class IndexStartupError(Exception):
+class MediaIndexStartupError(Exception):
     """The index worker could not start."""
 
 
@@ -33,17 +71,20 @@ class MutationCommand:
     result: Future[None] = field(default_factory=Future)
 
 
-class IndexCoordinator:
-    """The worker thread is the only writer of the view; mutations reach it through one queue."""
+class MediaIndexReconciler:
+    """Decides when and what to observe; the knowledge decides what an observation may change.
 
-    def __init__(self, service: MediaFileService, configuration: IndexConfiguration, batch_size: int = 128) -> None:
+    The worker thread is the only writer of the knowledge; mutations reach it through one queue.
+    """
+
+    def __init__(self, service: FilesystemObserver, configuration: MediaIndexConfiguration, batch_size: int = 128) -> None:
         if batch_size < 1:
             raise ValueError("Index batch size must be positive.")
         self.service = service
         self.configuration = configuration
         self.batch_size = batch_size
         self.root_ids = [root["root_id"] for root in service.configured_roots()]
-        self.view = IndexView(self.root_ids)
+        self.view = KnowledgeBase(self.root_ids)
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._started = threading.Event()
@@ -54,10 +95,6 @@ class IndexCoordinator:
         self._accepting = False
         self._startup_error: BaseException | None = None
         self._thread = threading.Thread(target=self._run, name="media-index", daemon=False)
-        self._epoch = 0
-        # Paths settled by an acknowledged mutation at an epoch; older observations must not override them.
-        self._invalidations: dict[tuple[str, str], int] = {}
-        self._mutation_failures: dict[str, int] = {}
 
     @property
     def running(self) -> bool:
@@ -68,7 +105,7 @@ class IndexCoordinator:
         self._started.wait()
         if self._startup_error is not None:
             self._thread.join()
-            raise IndexStartupError("Media index startup failed; see stderr for details.") from self._startup_error
+            raise MediaIndexStartupError("Media index startup failed; see stderr for details.") from self._startup_error
 
     def stop(self) -> None:
         with self._queue_lock:
@@ -94,13 +131,10 @@ class IndexCoordinator:
     def acknowledge_mutation(self, root_id: str, source: str, destination: str) -> None:
         command = MutationCommand(root_id, source, destination)
         if not self._enqueue(command):
-            raise IndexMutationError(
+            raise MediaIndexMutationError(
                 "Filesystem operation succeeded but indexing failed: index worker is unavailable. Do not blindly retry."
             )
         command.result.result()
-
-    def _error(self, root_id: str, code: str, message: str, path: str = ".") -> None:
-        self.view.activity(root_id, "error", errors=(IndexDiagnostic(root_id, path, code, message),))
 
     # Worker-side queue handling.
     def _checkpoint(self) -> bool:
@@ -113,61 +147,69 @@ class IndexCoordinator:
             self._command(command)
         return not self._stop.is_set()
 
-    def _invalidate(self, root_id: str, path: str) -> None:
-        self._epoch += 1
-        self._invalidations[(root_id, path)] = self._epoch
-
-    def _protected(self, root_id: str, path: str, epoch: int) -> bool:
-        return self._invalidations.get((root_id, path), 0) > epoch
-
     def _command(self, command: MutationCommand) -> None:
-        for path in (command.source, command.destination):
-            self._invalidate(command.root_id, path)
         try:
             record = self.service.index_file_info(command.root_id, command.destination)
-            self.view.publish(command.root_id, () if record is None else (record,), (command.source,))
         except OSError, MediaAccessError:
             logger.exception("Index mutation %s/%s -> %s failed", command.root_id, command.source, command.destination)
-            self._mutation_failures[command.root_id] = self._epoch
-            self._error(command.root_id, "mutation_failed", "Filesystem operation completed, but indexing failed.", command.destination)
-            self.request_reconciliation(command.root_id)
+            diagnostic = MediaIndexDiagnostic(
+                command.root_id, command.destination, "mutation_failed", "Filesystem operation completed, but indexing failed."
+            )
+            self._dispatch(command.root_id, MutationNotIndexed(command.source, command.destination, diagnostic))
             command.result.set_exception(
-                IndexMutationError(
+                MediaIndexMutationError(
                     "Filesystem operation succeeded but indexing failed. The file remains at the destination; "
                     "reconciliation will retry indexing. Do not blindly retry the filesystem operation."
                 )
             )
         except Exception:
             command.result.set_exception(
-                IndexMutationError("Filesystem operation succeeded but indexing failed: index worker failed. Do not blindly retry.")
+                MediaIndexMutationError("Filesystem operation succeeded but indexing failed: index worker failed. Do not blindly retry.")
             )
             raise
         else:
+            self._dispatch(command.root_id, AcknowledgeMutation(command.source, command.destination, record))
             command.result.set_result(None)
 
-    # Reconciliation.
-    def _publish_observed(self, root_id: str, batch: list[FileMetadata], epoch: int) -> None:
-        records = tuple(record for record in batch if not self._protected(root_id, record.relative_path, epoch))
-        if records:
-            self.view.publish(root_id, records)
+    def _dispatch(self, root_id: str, message: KnowledgeMessage) -> int:
+        """Hand a fact or command to the knowledge and react to what it decided; answers a started pass's token."""
+        token = 0
+        for event in self.view.dispatch(root_id, message):
+            match event:
+                case ReconciliationNeeded():
+                    self.request_reconciliation(root_id)
+                case PassOpened(as_of):
+                    token = as_of
+                case (
+                    FilesLearned()
+                    | FilesUpdated()
+                    | FilesForgotten()
+                    | RevisionAdvanced()
+                    | StateChanged()
+                    | PassSucceeded()
+                    | ErrorsAbsorbed()
+                    | PathsProtected()
+                    | MutationFailureMarked()
+                    | ProtectionsForgotten()
+                ):
+                    pass
+        return token
 
-    def _remove_unseen(self, root_id: str, prefix: str, seen: set[str], epoch: int) -> bool:
-        """After a complete observation, remove indexed paths it did not see, unless settled more recently."""
-        stale = [path for path in self.view.paths(root_id, prefix) if path not in seen]
+    # Reconciliation.
+    def _remove_unseen(self, root_id: str, seen: set[str], as_of: int) -> bool:
+        """After a complete observation, report the known paths it did not see, in batches with checkpoints between them."""
+        stale = [path for path in self.view.paths(root_id) if path not in seen]
         for start in range(0, len(stale), self.batch_size):
-            if not self._checkpoint() or self._mutation_failures.get(root_id, 0) > epoch:
+            if not self._checkpoint():
                 return False
-            removed = tuple(path for path in stale[start : start + self.batch_size] if not self._protected(root_id, path, epoch))
-            if removed:
-                self.view.publish(root_id, removed=removed)
+            self._dispatch(root_id, PathsObservedAbsent(tuple(stale[start : start + self.batch_size]), as_of))
         return not self._stop.is_set()
 
     def _scan(self, root_id: str) -> None:
-        epoch = self._epoch
-        errors: list[IndexDiagnostic] = []
+        errors: list[MediaIndexDiagnostic] = []
         error_count = 0
         seen: set[str] = set()
-        self.view.begin_pass(root_id)
+        as_of = self._dispatch(root_id, PassStarted())
         try:
             batch: list[FileMetadata] = []
             steps = 0
@@ -179,7 +221,7 @@ class IndexCoordinator:
                     if isinstance(observation, FileMetadata):
                         seen.add(observation.relative_path)
                         batch.append(observation)
-                    elif isinstance(observation, IndexDiagnostic):
+                    elif isinstance(observation, MediaIndexDiagnostic):
                         error_count += 1
                         if len(errors) < 100:
                             errors.append(observation)
@@ -187,37 +229,34 @@ class IndexCoordinator:
                     if steps >= self.batch_size:
                         if not self._checkpoint():
                             return
-                        self._publish_observed(root_id, batch, epoch)
+                        self._dispatch(root_id, FilesObserved(tuple(batch), as_of))
                         batch.clear()
                         steps = 0
                 if not self._checkpoint():
                     return
-                self._publish_observed(root_id, batch, epoch)
+                self._dispatch(root_id, FilesObserved(tuple(batch), as_of))
             finally:
                 observations.close()
-            if self._mutation_failures.get(root_id, 0) > epoch:
-                return
             if errors:
                 if error_count > len(errors):
                     errors.append(
-                        IndexDiagnostic(root_id, ".", "more_errors", f"{error_count - len(errors)} additional observations failed.")
+                        MediaIndexDiagnostic(root_id, ".", "more_errors", f"{error_count - len(errors)} additional observations failed.")
                     )
-                self.view.activity(root_id, "degraded", errors=tuple(errors))
+                self._dispatch(root_id, PassIncomplete(as_of, tuple(errors)))
                 return
-            if not self._remove_unseen(root_id, "", seen, epoch):
+            if not self._remove_unseen(root_id, seen, as_of):
                 return
-            timestamp = datetime.now(timezone.utc).isoformat()
-            self.view.activity(root_id, "ready", verified=True, timestamp=timestamp)
-            self._mutation_failures.pop(root_id, None)
+            self._dispatch(root_id, PassCompleted(as_of, datetime.now(timezone.utc).isoformat()))
         except OSError, MediaAccessError:
             logger.exception("Index reconciliation for %s failed", root_id)
-            self._error(root_id, "reconciliation_failed", "Index reconciliation failed; it will retry.")
+            self._dispatch(
+                root_id,
+                PassFailed(MediaIndexDiagnostic(root_id, ".", "reconciliation_failed", "Index reconciliation failed; it will retry.")),
+            )
         finally:
-            self._invalidations.clear()
+            self._dispatch(root_id, ForgetProtections())
             if self._stop.is_set():
-                self.view.activity(
-                    root_id, "degraded", errors=(IndexDiagnostic(root_id, ".", "cancelled", "Reconciliation was cancelled."),)
-                )
+                self._dispatch(root_id, PassCancelled(MediaIndexDiagnostic(root_id, ".", "cancelled", "Reconciliation was cancelled.")))
 
     def _due_roots(self) -> tuple[list[str], bool]:
         """Roots to reconcile now, and whether this is a full periodic cycle."""
@@ -266,7 +305,8 @@ class IndexCoordinator:
             if not self._started.is_set():
                 self._startup_error = error
             for root_id in self.root_ids:
-                self._error(root_id, "worker_failed", "Index worker failed; see stderr for operational details.")
+                diagnostic = MediaIndexDiagnostic(root_id, ".", "worker_failed", "Index worker failed; see stderr for operational details.")
+                self._dispatch(root_id, WorkerFailed(diagnostic))
         finally:
             with self._queue_lock:
                 self._accepting = False
@@ -274,6 +314,8 @@ class IndexCoordinator:
                 self._commands.clear()
             for command in pending:
                 command.result.set_exception(
-                    IndexMutationError("Filesystem operation succeeded but indexing failed: index worker stopped. Do not blindly retry.")
+                    MediaIndexMutationError(
+                        "Filesystem operation succeeded but indexing failed: index worker stopped. Do not blindly retry."
+                    )
                 )
             self._started.set()
