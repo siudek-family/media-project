@@ -4,3 +4,4 @@ Coding rules shared by Claude Code and GitHub Copilot live in `.github/instructi
 
 @.github/instructions/python-formatting.instructions.md
 @.github/instructions/markdown-formatting.instructions.md
+@.github/instructions/python-typing.instructions.md
