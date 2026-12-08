@@ -11,7 +11,7 @@ from media_server import filesystem, paths
 from media_server.errors import InvalidMediaPath, MediaConfigurationError
 from media_server.filesystem import MediaFileService
 from media_server.libraries import Libraries
-from media_server.media_index import FileMetadata, MediaIndexDiagnostic
+from media_server.media_index import DirectoryListing, DirectoryMetadata, ExcludedDirectory, FileMetadata, MediaIndexDiagnostic
 
 
 @pytest.fixture
@@ -355,3 +355,101 @@ def test_failed_case_rename_rollback_names_the_temporary_file(tmp_path: Path, mo
     with pytest.raises(MediaAccessError, match=r"now named \.IMG\.JPG\.\d+\.case-rename"):
         filesystem._rename_case(tmp_path / "IMG.JPG", tmp_path / "IMG.jpg")
     assert [path.name for path in tmp_path.iterdir()][0].endswith(".case-rename")
+
+
+# Directory observations for light passes.
+
+
+def _tree(root: Path) -> None:
+    (root / "album" / "nested").mkdir(parents=True)
+    (root / "album" / "a.jpg").write_bytes(b"x")
+    (root / "album" / "nested" / "b.jpg").write_bytes(b"x")
+    (root / "excluded" / "hidden").mkdir(parents=True)
+    (root / "excluded" / "no_media.json").write_text("{}")
+    (root / "excluded" / "hidden" / "c.jpg").write_bytes(b"x")
+    (root / "top.jpg").write_bytes(b"x")
+
+
+def test_walk_reports_every_directory_with_its_time(service: MediaFileService, tmp_path: Path) -> None:
+    root = tmp_path / "media"
+    _tree(root)
+    observations = list(service.walk_index("family"))
+    directories = {item.relative_path: item for item in observations if isinstance(item, DirectoryMetadata)}
+    assert sorted(directories) == ["", "album", "album/nested", "excluded"]
+    for relative, item in directories.items():
+        assert item.modified_at_ns == (root / relative).lstat().st_mtime_ns
+        assert item.excluded == (relative == "excluded")
+    files = sorted(item.relative_path for item in observations if isinstance(item, FileMetadata))
+    assert files == ["album/a.jpg", "album/nested/b.jpg", "top.jpg"]
+    assert not any(isinstance(item, MediaIndexDiagnostic) for item in observations)
+    subtree = [item.relative_path for item in service.walk_index("family", "album") if isinstance(item, DirectoryMetadata)]
+    assert sorted(subtree) == ["album", "album/nested"]
+
+
+@pytest.mark.parametrize("kind", ["missing", "link", "file", "traversal"])
+def test_observe_directory_rejects_what_is_not_a_known_directory(service: MediaFileService, tmp_path: Path, kind: str) -> None:
+    root = tmp_path / "media"
+    (root / "file").write_bytes(b"x")
+    (root / "link").symlink_to(tmp_path, target_is_directory=True)
+    path = {"missing": "gone", "link": "link", "file": "file", "traversal": "../media"}[kind]
+    result = service.observe_directory("family", path)
+    assert isinstance(result, MediaIndexDiagnostic)
+    assert result.relative_path == path and str(tmp_path) not in result.message
+
+
+def test_observe_directory_reads_one_time(service: MediaFileService, tmp_path: Path) -> None:
+    root = tmp_path / "media"
+    _tree(root)
+    os.utime(root / "album", ns=(1, 123456789))
+    assert service.observe_directory("family", "album") == DirectoryMetadata("album", 123456789, False)
+    assert service.observe_directory("family", "") == DirectoryMetadata("", root.lstat().st_mtime_ns, False)
+
+
+def test_list_directory_returns_direct_entries(service: MediaFileService, tmp_path: Path) -> None:
+    root = tmp_path / "media"
+    _tree(root)
+    listing = service.list_directory("family", "album")
+    assert isinstance(listing, DirectoryListing)
+    assert listing.modified_at_ns == (root / "album").lstat().st_mtime_ns
+    assert [item.relative_path for item in listing.files] == ["album/a.jpg"]
+    assert listing.subdirectories == ("album/nested",)
+    assert listing.diagnostics == ()
+    top = service.list_directory("family", "")
+    assert isinstance(top, DirectoryListing) and sorted(top.subdirectories) == ["album", "excluded"]
+
+
+def test_list_directory_reports_markers_including_ancestors(service: MediaFileService, tmp_path: Path) -> None:
+    root = tmp_path / "media"
+    _tree(root)
+    assert service.list_directory("family", "excluded") == ExcludedDirectory("excluded", (root / "excluded").lstat().st_mtime_ns)
+    hidden = service.list_directory("family", "excluded/hidden")
+    assert isinstance(hidden, ExcludedDirectory) and hidden.relative_path == "excluded/hidden"
+
+
+def test_list_directory_is_incomplete_when_an_entry_fails(
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "media"
+    _tree(root)
+    (root / "album" / "unsafe").symlink_to(tmp_path, target_is_directory=True)
+    original = service._lstat_entry
+
+    def lstat_entry(entry):
+        if entry.name == "a.jpg":
+            raise FileNotFoundError("simulated")
+        return original(entry)
+
+    monkeypatch.setattr(service, "_lstat_entry", lstat_entry)
+    listing = service.list_directory("family", "album")
+    assert isinstance(listing, DirectoryListing)
+    assert listing.files == ()
+    assert sorted(item.relative_path for item in listing.diagnostics) == ["album/a.jpg", "album/unsafe"]
+
+
+@pytest.mark.parametrize("kind", ["missing", "link", "traversal"])
+def test_list_directory_rejects_unsafe_or_missing_paths(service: MediaFileService, tmp_path: Path, kind: str) -> None:
+    root = tmp_path / "media"
+    (root / "link").symlink_to(tmp_path, target_is_directory=True)
+    path = {"missing": "gone", "link": "link", "traversal": "../media"}[kind]
+    result = service.list_directory("family", path)
+    assert isinstance(result, MediaIndexDiagnostic) and str(tmp_path) not in result.message

@@ -12,7 +12,10 @@ EXTENSION_LIMIT = 50
 
 @dataclass(frozen=True)
 class MediaIndexConfiguration:
-    reconcile_interval_seconds: float = 60
+    """Seconds between full passes (from the end of one full cycle) and between light passes of a root."""
+
+    reconcile_interval_seconds: float = 600
+    light_pass_interval_seconds: float = 30
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,34 @@ class FileMetadata:
     relative_path: str
     size_bytes: int
     modified_at: str
+
+
+@dataclass(frozen=True)
+class DirectoryMetadata:
+    """A directory a walk or listing observed: its exact modification time, and whether a marker excludes it."""
+
+    relative_path: str
+    modified_at_ns: int
+    excluded: bool
+
+
+@dataclass(frozen=True)
+class DirectoryListing:
+    """One eligible directory's direct entries; any diagnostics make the listing incomplete."""
+
+    relative_path: str
+    modified_at_ns: int
+    files: tuple[FileMetadata, ...]
+    subdirectories: tuple[str, ...]
+    diagnostics: tuple[MediaIndexDiagnostic, ...]
+
+
+@dataclass(frozen=True)
+class ExcludedDirectory:
+    """A directory excluded by its own or an ancestor's no_media.json marker; nothing below it is eligible."""
+
+    relative_path: str
+    modified_at_ns: int
 
 
 @dataclass(frozen=True)

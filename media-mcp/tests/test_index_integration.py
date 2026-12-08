@@ -110,14 +110,12 @@ async def test_stdio_discovery_reconciliation_restart_and_cleanup(tmp_path: Path
                     await wait_path(control / "paused")
                     status = await asyncio.wait_for(call_json(session, "get_media_index_status", root_id="family"), 1)
                     # Every process starts empty and unverified: nothing is restored from a previous run.
-                    assert status["state"] == "scanning"
-                    assert status["verified"] is False
-                    assert status["last_successful_reconciliation_at"] is None
+                    assert status["state"] == {"name": "scanning"}
                     started = await call_json(session, "get_media_stats", root_id="family")
                     assert started["record_count"] == started["total"]["files"] == 0
                     (control / "release").write_text("continue")
-                    status = await wait_status(session, lambda status: status["state"] == "ready")
-                    assert status["verified"] is True
+                    status = await wait_status(session, lambda status: status["state"]["name"] == "ready")
+                    assert set(status["state"]) == {"name", "verified_at", "lists_checked_at"}
                     stats = await call_json(session, "get_media_stats", root_id="family")
                     assert await extension_counts(session) == (
                         {".jpg": (1, 1), ".mp3": (1, 1), ".mp4": (1, 7)} if restart else {".jpg": (1, 1), ".mp4": (1, 1)}
@@ -133,9 +131,8 @@ async def test_stdio_discovery_reconciliation_restart_and_cleanup(tmp_path: Path
                         while await extension_counts(session) != {".jpg": (2, 2), ".mp4": (1, 1)}:
                             assert time.monotonic() < deadline
                             await asyncio.sleep(0.01)
-                        assert (await call_json(session, "get_media_index_status", root_id="family"))[
-                            "last_successful_reconciliation_at"
-                        ] != status["last_successful_reconciliation_at"]
+                        later = await call_json(session, "get_media_index_status", root_id="family")
+                        assert later["state"]["lists_checked_at"] != status["state"]["lists_checked_at"]
                     tools = await session.list_tools()
                     assert len(tools.tools) == 9
             assert (control / "stopped").read_text() == "worker joined"

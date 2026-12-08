@@ -113,10 +113,10 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
     shutdown = None
     try:
         if phase == "waiting":
-            await wait_for(lambda: coordinator.view.status("family")["state"] == "ready")
+            await wait_for(lambda: coordinator.view.status("family")["state"]["name"] == "ready")
         else:
             assert await asyncio.to_thread(paused.wait, 5)
-            assert coordinator.view.status("family")["verified"] is False
+            assert coordinator.view.status("family")["state"] == {"name": "scanning"}
             pending_command = asyncio.create_task(asyncio.to_thread(coordinator.acknowledge_mutation, "family", "source", "dest"))
             await wait_for(lambda: bool(coordinator._commands))
         shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
@@ -129,8 +129,8 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
         assert not coordinator.running
         assert server.media_index is None
         if phase != "waiting":
-            assert coordinator.view.status("family")["verified"] is False
-            assert coordinator.view.status("family")["last_successful_reconciliation_at"] is None
+            # The cancelled first pass leaves the root degraded, never verified.
+            assert "verified_at" not in coordinator.view.status("family")["state"]
         with pytest.raises(MediaIndexMutationError, match="unavailable"):
             coordinator.acknowledge_mutation("family", "source", "dest")
         assert not any(thread.name == "media-index" for thread in threading.enumerate())
@@ -204,23 +204,26 @@ def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.
     assert stats["other_extensions"] == {"extensions": 0, "files": 0, "bytes": 0}
     assert stats["record_count"] == 3
     assert stats["revision"] == json.loads(server.get_media_index_status("family"))["revision"]
-    assert stats["state"] == "scanning" and stats["verified"] is False
+    assert stats["state"] == {"name": "scanning"}
     # Status reports completeness and freshness only; no notification state.
-    status_keys = {"root_id", "record_count", "revision", "state", "verified", "last_successful_reconciliation_at", "errors"}
+    status_keys = {"root_id", "record_count", "revision", "state", "errors"}
     assert set(json.loads(server.get_media_index_status("family"))) == status_keys
     assert set(stats) == status_keys | {"total", "media", "by_kind", "by_extension", "other_extensions"}
     view.dispatch("family", PassCompleted(0, "historical"))
-    assert json.loads(server.get_media_index_status("family"))["verified"] is True
+    ready = {"name": "ready", "verified_at": "historical", "lists_checked_at": "historical"}
+    assert json.loads(server.get_media_index_status("family"))["state"] == ready
     error = MediaIndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
     # A scanning root carries no errors: only a degraded or failed pass reports them.
-    for state, message in (("degraded", PassIncomplete(0, (error,))), ("scanning", PassStarted()), ("error", PassFailed(error))):
+    for state, message in (
+        ({"name": "degraded", "lists_checked_at": "later"}, PassIncomplete(0, (error,), "later")),
+        ({"name": "scanning"}, PassStarted()),
+        ({"name": "error"}, PassFailed(error)),
+    ):
         view.dispatch("family", message)
         for tool in (server.get_media_index_status, server.get_media_stats):
             status = json.loads(tool("family"))
             assert status["state"] == state
-            assert status["verified"] is False
-            assert status["last_successful_reconciliation_at"] == "historical"
-            if state != "scanning":
+            if state["name"] != "scanning":
                 assert status["errors"][0]["relative_path"] == "nested/a"
 
 
