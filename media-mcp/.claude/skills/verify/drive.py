@@ -4,6 +4,7 @@ usage: python drive.py <pkg_dir> happy|startup
 """
 import asyncio
 import json
+import time
 import struct
 import subprocess
 import sys
@@ -39,6 +40,33 @@ def dated_png(path: Path, date: str | None) -> None:
         subprocess.run(["exiftool", "-q", "-q", "-overwrite_original", f"-EXIF:DateTimeOriginal={date}", str(path)], check=True)
 
 
+def index_settings(pkg: Path) -> dict:
+    """A long full pass interval and a short light pass interval, so the external-change probe relies on a light pass.
+
+    A baseline without light passes rejects the light pass key; it gets a short full pass interval instead.
+    """
+    if "light_pass_interval_seconds" in (pkg / "media_server" / "config.py").read_text():
+        return {"reconcile_interval_seconds": 3600, "light_pass_interval_seconds": 2}
+    return {"reconcile_interval_seconds": 5}
+
+
+def ready(status: dict) -> bool:
+    """Ready and verified, in the state-object shape or the older `state` string plus `verified` flag."""
+    state = status.get("state")
+    if isinstance(state, dict):
+        return state.get("name") == "ready"
+    return state == "ready" and bool(status.get("verified"))
+
+
+def full_pass_ran(before: dict, after: dict) -> bool | None:
+    """Whether a full pass ended between two responses; None when the shape has no verified time."""
+    if isinstance(before.get("state"), dict):
+        return before["state"].get("verified_at") != after["state"].get("verified_at")
+    if "last_successful_reconciliation_at" in before:
+        return before["last_successful_reconciliation_at"] != after.get("last_successful_reconciliation_at")
+    return None
+
+
 async def happy(pkg: Path, sb: Path) -> None:
     for d in ["media/alpha/sub", "media/zeta", "media/dated/2020/05/event", "catalog"]:
         (sb / d).mkdir(parents=True, exist_ok=True)
@@ -57,9 +85,7 @@ async def happy(pkg: Path, sb: Path) -> None:
         # zeta first on purpose: listing must still be sorted
         "media_roots": {"zeta": str(sb / "media/zeta"), "alpha": str(sb / "media/alpha"), "dated": str(sb / "media/dated")},
         "catalog_root": str(sb / "catalog"),
-        # A short interval: an external change appears with the next periodic pass. Passes of this tiny sandbox take
-        # milliseconds, so the root is almost always idle and ready between them.
-        "index": {"reconcile_interval_seconds": 5},
+        "index": index_settings(pkg),
     })
     params = StdioServerParameters(command=PY, args=["-c", LAUNCH], cwd=str(pkg))
     async with stdio_client(params) as (read, write):
@@ -74,19 +100,23 @@ async def happy(pkg: Path, sb: Path) -> None:
             await call(session, "move_media_file", root_id="alpha", source_path="renamed.jpg", destination_path="sub/renamed.jpg")
             for _ in range(50):
                 status = json.loads((await session.call_tool("get_media_index_status", {"root_id": "alpha"})).content[0].text)
-                if status.get("state") == "ready" and status.get("verified"):
+                if ready(status):
                     break
                 await asyncio.sleep(0.1)
             await call(session, "get_media_index_status", root_id="alpha")
             await call(session, "get_media_stats", root_id="alpha")
             await call(session, "get_media_stats", root_id="zeta")
-            # periodic pass: an external file must appear after the next reconciliation
+            # external change: a light pass (or, before light passes, the next periodic full pass) must find a new file
+            before = json.loads((await session.call_tool("get_media_index_status", {"root_id": "alpha"})).content[0].text)
             (sb / "media/alpha/sub/external.jpg").write_bytes(b"live")
+            started = time.monotonic()
             for _ in range(100):
                 stats = json.loads((await session.call_tool("get_media_stats", {"root_id": "alpha"})).content[0].text)
                 if stats.get("by_kind", {}).get("image", {}).get("files") == 2:
                     break
                 await asyncio.sleep(0.1)
+            print(f"[external probe] found={stats.get('by_kind', {}).get('image', {}).get('files') == 2} "
+                  f"seconds={time.monotonic() - started:.1f} full_pass_ran={full_pass_ran(before, stats)}")
             await call(session, "get_media_stats", root_id="alpha")
             # rename candidates: wait for the first computation after the verified pass
             for _ in range(100):
@@ -150,6 +180,8 @@ def startup(pkg: Path, sb: Path) -> None:
                               "index": {"database_path": str(sb / "state/db.sqlite3")}},
         "bad-interval": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
                          "index": {"reconcile_interval_seconds": 0}},
+        "bad-light-interval": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
+                               "index": {"light_pass_interval_seconds": 0}},
         "bad-timezone": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat, "timezone": "Mars/Olympus"},
     }
     for name, data in cases.items():
