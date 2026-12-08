@@ -128,8 +128,8 @@ class RootCandidates:
 class CandidateWorker:
     """Recomputes each root's lists on its own thread, after index changes settle, never inside index traversal.
 
-    A root is skipped until its first pass in this process has succeeded, so metadata reads never compete with
-    initial discovery; the change that marks the root verified triggers the first computation.
+    A root is skipped until its first full pass in this process has ended, so metadata reads never compete with
+    initial discovery; the end of that pass triggers the first computation.
     """
 
     def __init__(
@@ -191,7 +191,7 @@ class CandidateWorker:
                 self._wake.wait(wait)
 
     def _compute(self, root_id: str) -> None:
-        if self.view.status(root_id)["last_successful_reconciliation_at"] is None:
+        if not self.view.full_pass_ended(root_id):
             return
         with self._lock:
             current = self._results.setdefault(root_id, RootCandidates())
@@ -240,7 +240,8 @@ class CandidateWorker:
             lists = result.lists
             pending = root_id in self._dirty
         computed = result.computed_revision
-        verified = bool(status["verified"])
+        state = status["state"]
+        verified = isinstance(state, dict) and state["name"] in ("ready", "reconciling")
         return {
             "root_id": root_id,
             "state": result.state,

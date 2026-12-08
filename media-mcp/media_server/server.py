@@ -41,7 +41,7 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
         raise MediaConfigurationError("Media index configuration is not loaded.")
     coordinator = MediaIndexReconciler(service, service.index_configuration)
     exiftool = ExiftoolClient()
-    # Subscribed to the view before indexing starts, so the first verified pass triggers the first computation.
+    # Subscribed to the knowledge before indexing starts, so the end of the first full pass triggers the first computation.
     reader = CaptureDateReader(service, exiftool, service.timezone)
     candidates = CandidateWorker(coordinator.view, reader)
     try:
@@ -198,7 +198,7 @@ def get_media_index_status(root_id: str) -> str:
 @_tool
 def get_media_stats(root_id: str) -> str:
     """Summarize one root from the in-memory index: file and byte totals, media totals, per-kind and per-extension counts,
-    with the index freshness fields; numbers are partial until verified is true."""
+    with the index freshness fields; numbers are partial until the state is ready or reconciling."""
     return json.dumps(_get_media_index().view.stats(root_id), ensure_ascii=False)
 
 

@@ -35,14 +35,18 @@ def paths(coordinator: MediaIndexReconciler, root: str = "family") -> list[str]:
     return coordinator.view.paths(root)
 
 
+def state(coordinator: MediaIndexReconciler, root: str = "family") -> dict[str, str]:
+    return coordinator.view.status(root)["state"]
+
+
 def ready(coordinator: MediaIndexReconciler, root: str = "family") -> bool:
-    return coordinator.view.status(root)["state"] == "ready"
+    return state(coordinator, root)["name"] == "ready"
 
 
 def reconcile(coordinator: MediaIndexReconciler, root: str = "family") -> None:
-    old = coordinator.view.status(root)["last_successful_reconciliation_at"]
+    old = coordinator.view.status(root)["revision"], state(coordinator, root)
     coordinator.request_reconciliation()
-    wait_for(lambda: ready(coordinator, root) and coordinator.view.status(root)["last_successful_reconciliation_at"] != old)
+    wait_for(lambda: ready(coordinator, root) and (coordinator.view.status(root)["revision"], state(coordinator, root)) != old)
 
 
 def test_automatic_incremental_discovery_and_periodic_cycles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,8 +65,7 @@ def test_automatic_incremental_discovery_and_periodic_cycles(tmp_path: Path, mon
     try:
         assert first_published.wait(5)
         assert paths(coordinator) == ["first"]
-        status = coordinator.view.status("family")
-        assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("scanning", False, None)
+        assert state(coordinator) == {"name": "scanning"}
         release.set()
         wait_for(lambda: ready(coordinator))
         (tmp_path / "media" / "second").write_bytes(b"x")
@@ -80,7 +83,7 @@ def test_pass_after_success_is_reconciling_and_stays_verified(tmp_path: Path, mo
     coordinator.start()
     try:
         wait_for(lambda: ready(coordinator))
-        first = coordinator.view.status("family")["last_successful_reconciliation_at"]
+        first = state(coordinator)["verified_at"]
         walking, release = threading.Event(), threading.Event()
         original = coordinator.service.walk_index
 
@@ -92,12 +95,10 @@ def test_pass_after_success_is_reconciling_and_stays_verified(tmp_path: Path, mo
         monkeypatch.setattr(coordinator.service, "walk_index", blocked)
         coordinator.request_reconciliation("family")
         assert walking.wait(5)
-        status = coordinator.view.status("family")
-        assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("reconciling", True, first)
-        assert coordinator.view.stats("family")["verified"] is True
+        assert state(coordinator) == {"name": "reconciling", "verified_at": first, "lists_checked_at": first}
+        assert coordinator.view.stats("family")["state"]["name"] == "reconciling"
         release.set()
-        wait_for(lambda: ready(coordinator) and coordinator.view.status("family")["last_successful_reconciliation_at"] != first)
-        assert coordinator.view.status("family")["verified"] is True
+        wait_for(lambda: ready(coordinator) and state(coordinator)["verified_at"] != first)
     finally:
         release.set()
         coordinator.stop()
@@ -173,7 +174,6 @@ def test_incomplete_root_retains_records_and_other_roots_continue(tmp_path: Path
     coordinator.start()
     try:
         wait_for(lambda: ready(coordinator, "one") and ready(coordinator, "two"))
-        historical = coordinator.view.status("one")["last_successful_reconciliation_at"]
         (one / "keep").unlink()
         original = coordinator.service.walk_index
 
@@ -188,16 +188,14 @@ def test_incomplete_root_retains_records_and_other_roots_continue(tmp_path: Path
         (two / "new").write_bytes(b"x")
         reconcile(coordinator, "two")
         assert paths(coordinator, "one") == ["keep", "observed"]
-        status = coordinator.view.status("one")
-        assert status["state"] == "degraded"
-        assert status["verified"] is False
-        assert status["last_successful_reconciliation_at"] == historical
+        assert state(coordinator, "one")["name"] == "degraded"
+        assert "verified_at" not in state(coordinator, "one")
         assert paths(coordinator, "two") == ["new"]
         monkeypatch.setattr(coordinator.service, "walk_index", original)
         one.rmdir()
         reconcile(coordinator, "two")
         assert paths(coordinator, "one") == ["keep", "observed"]
-        assert coordinator.view.status("one")["state"] == "degraded"
+        assert state(coordinator, "one")["name"] == "degraded"
         one.mkdir()
         reconcile(coordinator, "one")
         assert paths(coordinator, "one") == []
@@ -351,8 +349,7 @@ def test_partial_success_keeps_filesystem_outcome_and_recovers(tmp_path: Path, m
         assert paths(coordinator) == ["source"]
         assert not (root / "source").exists()
         assert (root / "destination").read_bytes() == b"x"
-        assert coordinator.view.status("family")["state"] == "error"
-        assert coordinator.view.status("family")["verified"] is False
+        assert state(coordinator) == {"name": "error"}
         monkeypatch.setattr(coordinator.service, "index_file_info", original_info)
         release.set()
         wait_for(lambda: ready(coordinator) and paths(coordinator) == ["destination"])

@@ -13,6 +13,8 @@ from media_server.media_index import MediaIndexConfiguration
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
 DEFAULT_TIMEZONE = "Europe/Warsaw"
+# Accepted keys of the optional "index" object and their defaults, in seconds.
+INDEX_INTERVALS = {"reconcile_interval_seconds": 600.0, "light_pass_interval_seconds": 30.0}
 
 type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | int | float | bool | None
 
@@ -60,17 +62,20 @@ def parse_media_configuration(data: object) -> MediaConfiguration:
         raise MediaConfigurationError("'catalog_root' must be a string path.")
 
     raw_index = data.get("index", {})
-    if not isinstance(raw_index, dict) or set(raw_index) - {"reconcile_interval_seconds"}:
-        raise MediaConfigurationError("'index' must be an object with only 'reconcile_interval_seconds'.")
-    interval = raw_index.get("reconcile_interval_seconds", 60)
-    if isinstance(interval, bool) or not isinstance(interval, (int, float)) or not 0 < interval < math.inf:
-        raise MediaConfigurationError("'index.reconcile_interval_seconds' must be a positive finite number.")
-    try:
-        seconds = float(interval)
-    except OverflowError as error:
-        raise MediaConfigurationError("'index.reconcile_interval_seconds' must be a positive finite number.") from error
+    if not isinstance(raw_index, dict) or set(raw_index) - set(INDEX_INTERVALS):
+        raise MediaConfigurationError("'index' must be an object with only 'reconcile_interval_seconds' and 'light_pass_interval_seconds'.")
+    intervals = {key: _parse_interval(key, raw_index.get(key, default)) for key, default in INDEX_INTERVALS.items()}
     zone = _parse_timezone(data.get("timezone", DEFAULT_TIMEZONE))
-    return MediaConfiguration(libraries, Path(inventory_path), MediaIndexConfiguration(seconds), zone)
+    return MediaConfiguration(libraries, Path(inventory_path), MediaIndexConfiguration(**intervals), zone)
+
+
+def _parse_interval(key: str, raw: JsonValue) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 < raw < math.inf:
+        raise MediaConfigurationError(f"'index.{key}' must be a positive finite number.")
+    try:
+        return float(raw)
+    except OverflowError as error:
+        raise MediaConfigurationError(f"'index.{key}' must be a positive finite number.") from error
 
 
 def _parse_timezone(raw: JsonValue) -> ZoneInfo:

@@ -60,31 +60,38 @@ The environment is checked on every start; synchronized packages are reused with
 
 ### Media index
 
-The server keeps a list of every eligible file in memory. It is never written to disk: each start builds it from scratch with a background discovery pass, and periodic reconciliation keeps it current while the server runs. External changes (made outside this server's tools) appear in the index after the next successful periodic pass.
+The server keeps a list of every eligible file, and of every directory with its modification time, in memory. It is never written to disk: each start builds it from scratch with a background discovery pass, and two kinds of periodic pass keep it current while the server runs. A light pass checks directory times every 30 seconds and lists only the directories that changed, so files created, deleted, renamed or moved outside this server's tools appear within about one light pass interval. A full pass traverses the whole root every 10 minutes and catches what a light pass cannot see, such as a file edited in place.
 
 #### Configuration
 
-Existing two-key configurations remain valid. The optional `index` object accepts only `reconcile_interval_seconds`:
+Existing two-key configurations remain valid. The optional `index` object accepts only `reconcile_interval_seconds` and `light_pass_interval_seconds`:
 
 ```json
 "index": {
-  "reconcile_interval_seconds": 60
+  "reconcile_interval_seconds": 600,
+  "light_pass_interval_seconds": 30
 }
 ```
 
-Insert this object alongside `media_roots` and `catalog_root`. The interval defaults to 60 seconds **after** each full reconciliation cycle and must be a positive finite number, not a boolean.
+Insert this object alongside `media_roots` and `catalog_root`. `reconcile_interval_seconds` is the time between full passes, measured **after** each full cycle ends, and defaults to 600 seconds. `light_pass_interval_seconds` is the time between light passes of a root, measured after the previous light or full pass of that root ends, and defaults to 30 seconds. Both must be positive finite numbers, not booleans.
 
 Any other key in `index` is rejected at startup. Old `.media-index/` directories and the `media_project-media-index` Docker volume are no longer read or written, and the server never deletes them; remove them when convenient.
 
 #### Startup and discovery
 
-Discovery starts automatically for every root, outside MCP request handling. Until the first pass of a root succeeds in the current process, its status is `scanning` and `verified: false`, with the count of records found so far. Records become visible in batches as they are discovered. For large libraries, wait for `verified: true` before treating statistics as complete.
+Discovery starts automatically for every root, outside MCP request handling. Until the first full pass of a root succeeds in the current process, its state is `scanning`, with the count of records found so far. Records become visible in batches as they are discovered. For large libraries, wait for a state with `verified_at` (`ready` or `reconciling`) before treating statistics as complete.
 
 Eligible regular files include extensionless and arbitrary-extension files. No background checksums, content reads, or JSON inventory writes occur. `no_media.json` excludes its directory and descendants; links/reparse points are never followed.
 
-#### Periodic reconciliation
+#### Full passes
 
-Each root is fully traversed again once the interval has passed since the previous full cycle **ended**, so on a large library where one pass takes longer than the interval, passes do not run back to back. An index failure after a rename or move requests a prompt pass that does not wait for the interval. Successful passes reflect stable external creates, edits, deletions, moves, directory renames and marker changes. The server does not subscribe to filesystem change events: they are unreliable on Docker/WSL2 bind mounts of Windows drives and network shares, so the periodic pass is the only source of external updates. Paths are the identifiers: there are no stable file identities or operation-history guarantees.
+Each root is fully traversed again once `reconcile_interval_seconds` has passed since the previous full cycle **ended**, so on a large library where one pass takes longer than the interval, passes do not run back to back. An index failure after a rename or move, or a light pass that cannot check a directory of a `ready` root, requests a prompt full pass that does not wait for the interval. Successful full passes reflect stable external creates, edits, deletions, moves, directory renames and marker changes. The server does not subscribe to filesystem change events: they are unreliable on Docker/WSL2 bind mounts of Windows drives and network shares, so periodic passes are the only source of external updates. Paths are the identifiers: there are no stable file identities or operation-history guarantees.
+
+#### Light passes
+
+Adding, removing or renaming an entry changes the modification time of the directory that holds it. A light pass reads the time of every known directory, parents first, with one `lstat` each, and lists only the directories whose time differs from the one recorded when they were last listed. From a listing it learns new files, forgets files and subdirectories (with everything below them) that are gone, and walks any subdirectory it did not know, such as a directory moved or copied in from elsewhere. Adding a `no_media.json` marker forgets the directory's subtree; removing it makes the subtree known again.
+
+A light pass detects created, deleted, renamed and moved files and directories, and added or removed markers. It does not detect a file edited in place, whose size or time changes without changing its directory; such changes appear after the next full pass. A light pass runs only after the root's first full pass has ended in this process, never during a full pass, and only while the root is `ready` or `degraded`. A light pass that cannot check or list a directory forgets nothing: its errors appear in the status `errors` until the next light pass, and a `ready` root asks for a prompt full pass.
 
 One inaccessible, rejected, or disappearing path makes coverage degraded for its root. Observed additions/updates still publish, but records the pass did not see are removed only after a completely successful, uncancelled pass of that root. Previously indexed records therefore remain during incomplete observations. Unavailable roots retry independently without preventing other roots from reconciling.
 
@@ -96,17 +103,27 @@ If the filesystem changes but the destination cannot be indexed, the tool raises
 
 ### Index MCP tools
 
-`get_media_index_status(root_id)` returns a JSON object containing `root_id`, `record_count`, `revision`, `state`, `verified`, `last_successful_reconciliation_at` (UTC timestamp in this process, or `null`), and `errors`. Errors contain `root_id`, `relative_path`, `code`, and `message`; public diagnostics never contain configured absolute directories.
+`get_media_index_status(root_id)` returns a JSON object containing `root_id`, `record_count`, `revision`, `state` and `errors`. No field is ever `null`. Errors contain `root_id`, `relative_path`, `code`, and `message`; public diagnostics never contain configured absolute directories. They list the errors of the latest full pass that did not succeed and those of the latest light pass.
 
-| State | Meaning |
-| --- | --- |
-| `scanning` | A full observation is in progress and no earlier pass has verified the root: initial discovery, or the pass after degraded coverage. |
-| `reconciling` | A full observation is rechecking a root whose previous pass succeeded; the root stays verified. |
-| `ready` | The latest full observation succeeded in this process. |
-| `degraded` | Filesystem coverage was incomplete; prior records are retained. |
-| `error` | A mutation's index update, a reconciliation, or the worker failed. |
+`state` is an object whose `name` is one of the states below and which carries only the fields valid in that state. Times are UTC ISO 8601 timestamps from this process: `verified_at` is when the full pass that verified the root ended, and `lists_checked_at` is when the latest full or light pass that confirmed the directory listings ended.
 
-`verified` is true only after a successful latest full observation in this process, never a real-time guarantee. It stays true while a later pass is `reconciling` and changes only when that pass ends, so clients deciding whether statistics are complete should read `verified` rather than compare `state` with `ready`. Restart resets everything: the index is empty, `verified` is false and the last reconciliation time is `null` until the first pass succeeds. Mutation errors remain visible until a successful reconciliation clears them.
+| State | Fields | Meaning |
+| --- | --- | --- |
+| `scanning` | none | A full pass is in progress and no earlier pass has verified the root: initial discovery, or the pass after degraded coverage. |
+| `reconciling` | `verified_at`, `lists_checked_at` | A full pass is rechecking a root whose previous full pass succeeded; the root stays verified. |
+| `ready` | `verified_at`, `lists_checked_at` | The latest full pass succeeded in this process. |
+| `degraded` | `lists_checked_at` | The latest full pass had incomplete coverage or was cancelled; prior records are retained. |
+| `error` | none | A mutation's index update, a full pass, or the worker failed. |
+
+```json
+{"name": "scanning"}
+{"name": "reconciling", "verified_at": "2026-01-01T00:00:00+00:00", "lists_checked_at": "2026-01-01T00:04:30+00:00"}
+{"name": "ready", "verified_at": "2026-01-01T00:00:00+00:00", "lists_checked_at": "2026-01-01T00:04:30+00:00"}
+{"name": "degraded", "lists_checked_at": "2026-01-01T00:04:30+00:00"}
+{"name": "error"}
+```
+
+A root is verified exactly when its state has `verified_at`, which is never a real-time guarantee. It stays verified while a later full pass is `reconciling` and changes only when that pass ends, so clients deciding whether statistics are complete should check for `verified_at` rather than compare the name with `ready`. A light pass moves only `lists_checked_at`. Restart resets everything: the index is empty and the state is `scanning` until the first full pass ends. Mutation errors remain visible until a successful full pass clears them.
 
 `get_media_stats(root_id)` summarizes one root from the in-memory index. It returns the same status fields plus `total` and `media` (file count and bytes; `media` covers every kind except `other`), `by_kind` (always `image`, `video`, `audio` and `other`), `by_extension` and `other_extensions`. For example, a ready root with two photos, one video and one sidecar looks like:
 
@@ -115,9 +132,7 @@ If the filesystem changes but the destination cannot be indexed, the tool raises
   "root_id": "family",
   "record_count": 4,
   "revision": 4,
-  "state": "ready",
-  "verified": true,
-  "last_successful_reconciliation_at": "2026-01-01T00:00:00+00:00",
+  "state": {"name": "ready", "verified_at": "2026-01-01T00:00:00+00:00", "lists_checked_at": "2026-01-01T00:00:00+00:00"},
   "errors": [],
   "total": {"files": 4, "bytes": 135},
   "media": {"files": 3, "bytes": 130},
@@ -145,7 +160,7 @@ The media kind comes from the lowercased last extension of the filename, using a
 | `audio` | `.mp3 .m4a .aac .wav .flac .ogg .opus .wma .aiff .aif .amr` |
 | `other` | everything else, including files without an extension such as `README` or `.DS_Store` (reported under the empty extension `""`) |
 
-Classification only affects statistics; every eligible file is still indexed. `by_extension` lists at most 50 extensions, ordered by descending file count and then by extension; any further extensions are summed in `other_extensions` with their count. Statistics are computed from in-memory totals without traversing media. Until `verified` is true they cover only the records found so far. Unknown roots fail explicitly.
+Classification only affects statistics; every eligible file is still indexed. `by_extension` lists at most 50 extensions, ordered by descending file count and then by extension; any further extensions are summed in `other_extensions` with their count. Statistics are computed from in-memory totals without traversing media. Until the state has `verified_at` they cover only the records found so far. Unknown roots fail explicitly.
 
 Existing filesystem tools still validate live paths, rather than trusting cached records. Explicit checksums and JSON inventory creation are unchanged, and existing catalog JSON is not synchronized after mutations. Index exclusions do not prohibit rename or move operations within marked directories.
 
@@ -188,8 +203,8 @@ Files are examined in relative-path order, and each list holds the first 10 matc
 | `root_id` | The requested root. |
 | `state` | `pending` (not computed yet, e.g. during the first pass), `computing`, `ready`, or `unavailable` (exiftool cannot run or computation failed; see `error`). |
 | `index_revision`, `computed_revision` | The index revision now and the revision the lists were computed from (`null` before the first computation). |
-| `current` | True only when the lists are `ready`, the root is `verified` and no index change is waiting to be applied. |
-| `verified` | The index `verified` flag of the root. |
+| `current` | True only when the lists are `ready`, the root is verified and no index change is waiting to be applied. |
+| `verified` | True when the root's index state is `ready` or `reconciling`, that is when it has `verified_at`. |
 | `rename_candidates` | Up to 10 entries with `relative_path`, `proposed_name`, `capture_time` (local, ISO 8601 without offset) and `source_tag` (the exiftool `group:tag` the date came from). |
 | `rename_candidates_truncated` | More files qualify than are listed. |
 | `misplaced` | Up to 10 entries with `relative_path`, `capture_time`, `source_tag` (`filename` for a date taken from the name's prefix) and either `expected_folder` (`yyyy/MM`, month folders) or `allowed_months` (two `yyyy/MM` values, event folders). |

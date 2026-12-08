@@ -82,10 +82,15 @@ def test_fails_fast_when_configured_directory_is_missing(tmp_path: Path, missing
 
 def test_index_defaults_and_overrides(tmp_path: Path) -> None:
     data = {"media_roots": {"family": str(tmp_path / "media")}, "catalog_root": str(tmp_path / "catalog")}
-    assert parse_media_configuration(data).index.reconcile_interval_seconds == 60
-    for settings in [{}, {"reconcile_interval_seconds": 0.25}]:
-        config = parse_media_configuration({**data, "index": settings})
-        assert config.index.reconcile_interval_seconds == settings.get("reconcile_interval_seconds", 60)
+    index = parse_media_configuration(data).index
+    assert (index.reconcile_interval_seconds, index.light_pass_interval_seconds) == (600, 30)
+    for settings in [{}, {"reconcile_interval_seconds": 0.25}, {"light_pass_interval_seconds": 5}]:
+        index = parse_media_configuration({**data, "index": settings}).index
+        assert index.reconcile_interval_seconds == settings.get("reconcile_interval_seconds", 600)
+        assert index.light_pass_interval_seconds == settings.get("light_pass_interval_seconds", 30)
+
+
+INVALID_INTERVALS = [True, False, None, "60", 0, -1, float("inf"), float("nan"), 10**1000]
 
 
 @pytest.mark.parametrize(
@@ -95,12 +100,18 @@ def test_index_defaults_and_overrides(tmp_path: Path) -> None:
         [],
         {"extra": 1},
         {"database_path": "/var/lib/index.sqlite3"},
-        *[{"reconcile_interval_seconds": value} for value in [True, False, None, "60", 0, -1, float("inf"), float("nan"), 10**1000]],
+        *[{"reconcile_interval_seconds": value} for value in INVALID_INTERVALS],
+        *[{"light_pass_interval_seconds": value} for value in INVALID_INTERVALS],
     ],
 )
 def test_rejects_invalid_index_settings(settings: object) -> None:
     with pytest.raises(MediaConfigurationError, match="index"):
         parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "index": settings})
+
+
+def test_unknown_index_key_error_names_both_accepted_keys() -> None:
+    with pytest.raises(MediaConfigurationError, match="'reconcile_interval_seconds' and 'light_pass_interval_seconds'"):
+        parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "index": {"database_path": "x"}})
 
 
 def test_loading_creates_no_index_state(tmp_path: Path) -> None:

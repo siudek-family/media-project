@@ -14,7 +14,14 @@ from zoneinfo import ZoneInfo
 
 from media_server.errors import InvalidMediaPath, MediaAccessError, MediaConfigurationError
 from media_server.libraries import Libraries
-from media_server.media_index import FileMetadata, MediaIndexConfiguration, MediaIndexDiagnostic
+from media_server.media_index import (
+    DirectoryListing,
+    DirectoryMetadata,
+    ExcludedDirectory,
+    FileMetadata,
+    MediaIndexConfiguration,
+    MediaIndexDiagnostic,
+)
 from media_server.paths import is_link_or_reparse_point, is_link_or_reparse_stat, is_within, reject_link_components
 
 logger = logging.getLogger(__name__)
@@ -67,6 +74,8 @@ class MediaFileService:
         self.timezone: ZoneInfo = ZoneInfo("Europe/Warsaw")
         self._libraries = libraries
         self._inventory_dir = Path(inventory_dir)
+        # Roots validated by the latest walk or listing; observe_directory reads times below them without re-validating.
+        self._validated_roots: dict[str, Path] = {}
 
     def configured_roots(self) -> list[dict[str, str]]:
         """Return configured root identifiers without revealing host paths."""
@@ -233,8 +242,13 @@ class MediaFileService:
             directory = directory.parent
         return FileMetadata(**self._file_record(path, path.relative_to(root)))
 
-    def walk_index(self, root_id: str, start: str = "") -> Generator[FileMetadata | MediaIndexDiagnostic | None, None, None]:
+    def walk_index(
+        self, root_id: str, start: str = ""
+    ) -> Generator[FileMetadata | DirectoryMetadata | MediaIndexDiagnostic | None, None, None]:
         """Yield metadata, incomplete observations, and cooperative directory boundaries.
+
+        Every directory listed, or found excluded by a marker, is reported once as DirectoryMetadata (the root as ""), with the
+        modification time read before it was listed.
 
         A non-empty start limits the walk to that relative directory's subtree. A start that is missing, not a
         directory, or inside an excluded subtree yields no records and no diagnostics: nothing below it is eligible.
@@ -267,58 +281,117 @@ class MediaFileService:
         # Every directory on the stack was observed as a real directory (not a link or reparse point) inside the root,
         # either above or as an entry of its parent, so entries need one lstat each instead of re-validating every
         # ancestor. On slow mounts (WSL drvfs/9p) each avoided call is a network round trip.
+        self._validated_roots[root_id] = root
         pending = [(top, "" if top == root else top.relative_to(root).as_posix())]
         while pending:
             directory, relative = pending.pop()
-            prefix = f"{relative}/" if relative else ""
-            try:
-                # Guard against the directory being swapped for a link after its parent listed it.
-                directory_stat = directory.lstat()
-                if is_link_or_reparse_stat(directory_stat) or not stat.S_ISDIR(directory_stat.st_mode):
-                    raise InvalidMediaPath("Links and reparse points are not allowed.")
-                with os.scandir(directory) as iterator:
-                    entries = list(iterator)
-            except (OSError, MediaAccessError) as error:
-                if isinstance(error, OSError) and self._has_no_media_marker(directory):
-                    # Unlistable but excluded: nothing below is eligible, so there is nothing incomplete to report.
+            listing = self._list(root_id, directory, relative)
+            match listing:
+                case None:
                     yield None
-                    continue
-                logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, relative or ".", error)
-                yield MediaIndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
-                continue
-            observed: list[tuple[os.DirEntry[str], os.stat_result | BaseException]] = []
-            excluded = False
-            for entry in entries:
+                case MediaIndexDiagnostic():
+                    yield listing
+                case ExcludedDirectory(path, modified_at_ns):
+                    yield DirectoryMetadata(path, modified_at_ns, True)
+                case DirectoryListing(path, modified_at_ns, files, subdirectories, diagnostics):
+                    yield DirectoryMetadata(path, modified_at_ns, False)
+                    yield from files
+                    yield from diagnostics
+                    for subdirectory in subdirectories:
+                        pending.append((directory / subdirectory.rsplit("/", 1)[-1], subdirectory))
+                        yield None
+                    yield None
+
+    def _list(self, root_id: str, directory: Path, relative: str) -> DirectoryListing | ExcludedDirectory | MediaIndexDiagnostic | None:
+        """List one directory whose ancestors are known to be real, eligible directories inside the root.
+
+        The directory's time is read before it is listed, so a change landing during the listing is either seen or leaves a
+        different time for the next light pass. None means an excluded directory whose time cannot be read.
+        """
+        prefix = f"{relative}/" if relative else ""
+        try:
+            # Guard against the directory being swapped for a link after its parent listed it.
+            directory_stat = directory.lstat()
+            if is_link_or_reparse_stat(directory_stat) or not stat.S_ISDIR(directory_stat.st_mode):
+                raise InvalidMediaPath("Links and reparse points are not allowed.")
+            with os.scandir(directory) as iterator:
+                entries = list(iterator)
+        except (OSError, MediaAccessError) as error:
+            if isinstance(error, OSError) and self._has_no_media_marker(directory):
+                # Unlistable but excluded: nothing below is eligible, so there is nothing incomplete to report.
                 try:
-                    entry_stat: os.stat_result | BaseException = self._lstat_entry(entry)
-                except OSError as error:
-                    entry_stat = error
-                if (
-                    entry.name == "no_media.json"
-                    and isinstance(entry_stat, os.stat_result)
-                    and stat.S_ISREG(entry_stat.st_mode)
-                    and not is_link_or_reparse_stat(entry_stat)
-                ):
-                    excluded = True
+                    return ExcludedDirectory(relative, directory.lstat().st_mtime_ns)
+                except OSError:
+                    return None
+            logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, relative or ".", error)
+            return MediaIndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
+        observed: list[tuple[os.DirEntry[str], os.stat_result | BaseException]] = []
+        for entry in entries:
+            try:
+                entry_stat: os.stat_result | BaseException = self._lstat_entry(entry)
+            except OSError as error:
+                entry_stat = error
+            if (
+                entry.name == "no_media.json"
+                and isinstance(entry_stat, os.stat_result)
+                and stat.S_ISREG(entry_stat.st_mode)
+                and not is_link_or_reparse_stat(entry_stat)
+            ):
+                return ExcludedDirectory(relative, directory_stat.st_mtime_ns)
+            observed.append((entry, entry_stat))
+        files: list[FileMetadata] = []
+        subdirectories: list[str] = []
+        diagnostics: list[MediaIndexDiagnostic] = []
+        for entry, entry_stat in observed:
+            relative_path = prefix + entry.name
+            if isinstance(entry_stat, BaseException) or is_link_or_reparse_stat(entry_stat):
+                reason = entry_stat if isinstance(entry_stat, BaseException) else "link or reparse point"
+                logging.getLogger(__name__).warning("Index observation %s/%s failed: %s", root_id, relative_path, reason)
+                diagnostics.append(
+                    MediaIndexDiagnostic(root_id, relative_path, "incomplete", "File observation failed or the path is unsafe.")
+                )
+            elif stat.S_ISDIR(entry_stat.st_mode):
+                subdirectories.append(relative_path)
+            elif stat.S_ISREG(entry_stat.st_mode):
+                files.append(FileMetadata(**self._metadata(entry.name, relative_path, entry_stat)))
+        return DirectoryListing(relative, directory_stat.st_mtime_ns, tuple(files), tuple(subdirectories), tuple(diagnostics))
+
+    def observe_directory(self, root_id: str, relative: str) -> DirectoryMetadata | MediaIndexDiagnostic:
+        """One lstat of a known directory: its current time, or a diagnostic for a missing path, a link or a non-directory.
+
+        The root is the one the latest walk or listing validated, and the path is not re-validated component by component:
+        this only reads a time. Listing a changed directory goes through list_directory, which validates the whole path.
+        """
+        try:
+            root = self._validated_roots.get(root_id) or self._libraries.resolve(root_id)
+            self._validated_roots[root_id] = root
+            directory_stat = (root / self._parse_relative_path(relative)).lstat()
+            if is_link_or_reparse_stat(directory_stat) or not stat.S_ISDIR(directory_stat.st_mode):
+                raise InvalidMediaPath("Links and reparse points are not allowed.")
+        except (OSError, MediaAccessError) as error:
+            logging.getLogger(__name__).info("Index directory check %s/%s failed: %s", root_id, relative or ".", error)
+            return MediaIndexDiagnostic(root_id, relative or ".", "unobservable", "Directory could not be checked or the path is unsafe.")
+        return DirectoryMetadata(relative, directory_stat.st_mtime_ns, False)
+
+    def list_directory(self, root_id: str, relative: str) -> DirectoryListing | ExcludedDirectory | MediaIndexDiagnostic:
+        """List one directory's direct entries with the confinement, link and marker rules of walk_index."""
+        try:
+            root, directory = self._resolve_media_path(root_id, relative, allow_root=True)
+            self._validated_roots[root_id] = root
+            ancestor = directory.parent
+            while directory != root and is_within(ancestor, root):
+                if self._has_no_media_marker(ancestor):
+                    return ExcludedDirectory(relative, directory.lstat().st_mtime_ns)
+                if ancestor == root:
                     break
-                observed.append((entry, entry_stat))
-            if excluded:
-                yield None
-                continue
-            for entry, entry_stat in observed:
-                relative_path = prefix + entry.name
-                if isinstance(entry_stat, BaseException) or is_link_or_reparse_stat(entry_stat):
-                    reason = entry_stat if isinstance(entry_stat, BaseException) else "link or reparse point"
-                    logging.getLogger(__name__).warning("Index observation %s/%s failed: %s", root_id, relative_path, reason)
-                    yield MediaIndexDiagnostic(root_id, relative_path, "incomplete", "File observation failed or the path is unsafe.")
-                elif stat.S_ISDIR(entry_stat.st_mode):
-                    pending.append((Path(entry.path), relative_path))
-                    yield None
-                elif stat.S_ISREG(entry_stat.st_mode):
-                    yield FileMetadata(**self._metadata(entry.name, relative_path, entry_stat))
-                else:
-                    yield None
-            yield None
+                ancestor = ancestor.parent
+        except (OSError, MediaAccessError) as error:
+            logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, relative or ".", error)
+            return MediaIndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
+        listing = self._list(root_id, directory, relative)
+        if listing is None:
+            return MediaIndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
+        return listing
 
     @staticmethod
     def _lstat_entry(entry: os.DirEntry[str]) -> os.stat_result:
