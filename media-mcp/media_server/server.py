@@ -42,7 +42,7 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
     coordinator = MediaIndexReconciler(service, service.index_configuration)
     exiftool = ExiftoolClient()
     # Subscribed to the knowledge before indexing starts, so the end of the first full pass triggers the first computation.
-    reader = CaptureDateReader(service, exiftool, service.timezone)
+    reader = CaptureDateReader(service, exiftool, service.timezone, service.local_time_cameras)
     candidates = CandidateWorker(coordinator.view, reader)
     try:
         # Shielded so that cancellation (shutdown, Ctrl+C) cannot abandon a half-started or half-stopped worker.

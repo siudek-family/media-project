@@ -22,6 +22,7 @@ from media_server.normalization import (
     CandidateLists,
     CaptureDate,
     FolderNames,
+    LocalTimeCamera,
     Misplaced,
     build_lists,
     capture_date,
@@ -42,10 +43,13 @@ type CacheEntry = tuple[int, str, CaptureDate | None]
 class CaptureDateReader:
     """Looks up capture dates for candidates, reading only files whose size or mtime changed since the last read."""
 
-    def __init__(self, service: MediaFileService, reader: TagReader, zone: ZoneInfo) -> None:
+    def __init__(
+        self, service: MediaFileService, reader: TagReader, zone: ZoneInfo, local_cameras: frozenset[LocalTimeCamera] = frozenset()
+    ) -> None:
         self.service = service
         self.reader = reader
         self.zone = zone
+        self.local_cameras = local_cameras
         self._cache: dict[CacheKey, CacheEntry] = {}
         self._lock = threading.Lock()
 
@@ -76,7 +80,7 @@ class CaptureDateReader:
             return result
         with self._lock:
             for path, (relative_path, record) in to_read.items():
-                date = capture_date(tags[path], self.zone) if path in tags else None
+                date = capture_date(tags[path], self.zone, self.local_cameras) if path in tags else None
                 result[relative_path] = date
                 if path in tags:
                     self._cache[(root_id, relative_path)] = (record.size_bytes, record.modified_at, date)
@@ -94,7 +98,7 @@ class CaptureDateReader:
         tags = self.reader.read_tags([path])
         if path not in tags:
             return None
-        date = capture_date(tags[path], self.zone)
+        date = capture_date(tags[path], self.zone, self.local_cameras)
         with self._lock:
             self._cache[(root_id, record.relative_path)] = (record.size_bytes, record.modified_at, date)
         return date

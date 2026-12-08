@@ -26,8 +26,24 @@ DATE_TAGS = (
     "-XMP:DateCreated",
     "-PNG:CreationTime",
 )
-# -q drops informational lines, -fast skips JPEG trailers, QuickTimeUTC=0 leaves UTC conversion to the server.
-COMMON_ARGS = ("-q", "-j", "-G1", "-fast", "-api", "QuickTimeUTC=0", "-charset", "filename=utf8", *DATE_TAGS)
+# Camera make and model, from whichever group reports them, to recognize cameras that store local time in QuickTime dates.
+CAMERA_TAGS = ("-Make", "-Model")
+# -q drops informational lines, -fast skips JPEG trailers, QuickTimeUTC=0 leaves UTC conversion to the server, and
+# StructFormat=JSONQ quotes numeric-looking values so that a model such as 1.50 is not reported as the number 1.5.
+COMMON_ARGS = (
+    "-q",
+    "-j",
+    "-G1",
+    "-fast",
+    "-api",
+    "QuickTimeUTC=0",
+    "-api",
+    "StructFormat=JSONQ",
+    "-charset",
+    "filename=utf8",
+    *DATE_TAGS,
+    *CAMERA_TAGS,
+)
 
 
 class ExiftoolUnavailable(MediaAccessError):

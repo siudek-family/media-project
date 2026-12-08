@@ -10,6 +10,7 @@ from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
 from media_server.libraries import Libraries
 from media_server.media_index import MediaIndexConfiguration
+from media_server.normalization import LocalTimeCamera
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
 DEFAULT_TIMEZONE = "Europe/Warsaw"
@@ -27,6 +28,7 @@ class MediaConfiguration:
     inventory_dir: Path
     index: MediaIndexConfiguration
     timezone: ZoneInfo = ZoneInfo(DEFAULT_TIMEZONE)
+    local_time_cameras: frozenset[LocalTimeCamera] = frozenset()
 
 
 def _parse_libraries(raw: JsonValue) -> Libraries:
@@ -49,10 +51,11 @@ def parse_media_configuration(data: object) -> MediaConfiguration:
     if (
         not isinstance(data, dict)
         or not {"media_roots", "catalog_root"} <= set(data)
-        or set(data) - {"media_roots", "catalog_root", "index", "timezone"}
+        or set(data) - {"media_roots", "catalog_root", "index", "timezone", "quicktime_local_time"}
     ):
         raise MediaConfigurationError(
-            "Configuration must contain exactly 'media_roots' and 'catalog_root', with optional 'index' and 'timezone'."
+            "Configuration must contain exactly 'media_roots' and 'catalog_root', "
+            "with optional 'index', 'timezone' and 'quicktime_local_time'."
         )
 
     libraries = _parse_libraries(data["media_roots"])
@@ -66,7 +69,8 @@ def parse_media_configuration(data: object) -> MediaConfiguration:
         raise MediaConfigurationError("'index' must be an object with only 'reconcile_interval_seconds' and 'light_pass_interval_seconds'.")
     intervals = {key: _parse_interval(key, raw_index.get(key, default)) for key, default in INDEX_INTERVALS.items()}
     zone = _parse_timezone(data.get("timezone", DEFAULT_TIMEZONE))
-    return MediaConfiguration(libraries, Path(inventory_path), MediaIndexConfiguration(**intervals), zone)
+    cameras = _parse_local_time_cameras(data.get("quicktime_local_time", []))
+    return MediaConfiguration(libraries, Path(inventory_path), MediaIndexConfiguration(**intervals), zone, cameras)
 
 
 def _parse_interval(key: str, raw: JsonValue) -> float:
@@ -86,6 +90,22 @@ def _parse_timezone(raw: JsonValue) -> ZoneInfo:
         return ZoneInfo(raw)
     except (ZoneInfoNotFoundError, ValueError) as error:
         raise MediaConfigurationError(f"'timezone' names an unknown time zone: {raw!r}.") from error
+
+
+def _parse_local_time_cameras(raw: JsonValue) -> frozenset[LocalTimeCamera]:
+    """Map the optional 'quicktime_local_time' list of cameras whose QuickTime dates hold local wall-clock time."""
+    message = "'quicktime_local_time' must be a list of objects with exactly a non-empty string 'make' and 'model'."
+    if not isinstance(raw, list):
+        raise MediaConfigurationError(message)
+    cameras: set[LocalTimeCamera] = set()
+    for entry in raw:
+        if not isinstance(entry, dict) or set(entry) != {"make", "model"}:
+            raise MediaConfigurationError(message)
+        make, model = entry["make"], entry["model"]
+        if not isinstance(make, str) or not isinstance(model, str) or not make.strip() or not model.strip():
+            raise MediaConfigurationError(message)
+        cameras.add(LocalTimeCamera(make, model))
+    return frozenset(cameras)
 
 
 def load_media_configuration(config_path: Path = CONFIG_PATH) -> MediaConfiguration:
@@ -108,4 +128,5 @@ def load_media_service(config_path: Path = CONFIG_PATH) -> MediaFileService:
     service.validate_configuration()
     service.index_configuration = config.index
     service.timezone = config.timezone
+    service.local_time_cameras = config.local_time_cameras
     return service

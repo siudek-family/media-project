@@ -9,7 +9,7 @@ from __future__ import annotations
 import bisect
 import re
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
@@ -114,6 +114,19 @@ class Candidate:
     @property
     def folder(self) -> str:
         return self.relative_path.rsplit("/", 1)[0]
+
+
+@dataclass(frozen=True)
+class LocalTimeCamera:
+    """A camera that stores local wall-clock time in QuickTime dates; make and model are kept stripped and case-folded."""
+
+    make: str
+    model: str
+
+    def __post_init__(self) -> None:
+        # Normalized on construction, so that no instance can hold a value that reported tags are never compared with.
+        object.__setattr__(self, "make", self.make.strip().casefold())
+        object.__setattr__(self, "model", self.model.strip().casefold())
 
 
 @dataclass(frozen=True)
@@ -249,13 +262,39 @@ def _parse(value: object, utc: bool, zone: ZoneInfo) -> datetime | None:
     return moment.replace(tzinfo=timezone.utc).astimezone(zone).replace(tzinfo=None)
 
 
-def capture_date(tags: Mapping[str, object], zone: ZoneInfo) -> CaptureDate | None:
-    """The capture date from the first usable tag in priority order; filesystem dates are never considered."""
+def _reported(tags: Mapping[str, object], tag: str) -> set[str]:
+    """Stripped, case-folded values of one tag in every group that reports it.
+
+    exiftool quotes every value (StructFormat=JSONQ); numbers are still accepted from versions that ignore that option.
+    """
+    return {
+        str(value).strip().casefold()
+        for key, value in tags.items()
+        if key.rpartition(":")[2] == tag and isinstance(value, (str, int, float)) and not isinstance(value, bool)
+    }
+
+
+def is_local_time_camera(tags: Mapping[str, object], cameras: Collection[LocalTimeCamera]) -> bool:
+    """Whether any reported make together with any reported model names a listed camera."""
+    if not cameras:
+        return False
+    makes, models = _reported(tags, "Make"), _reported(tags, "Model")
+    return any(camera.make in makes and camera.model in models for camera in cameras)
+
+
+def capture_date(
+    tags: Mapping[str, object], zone: ZoneInfo, local_cameras: Collection[LocalTimeCamera] = frozenset()
+) -> CaptureDate | None:
+    """The capture date from the first usable tag in priority order; filesystem dates are never considered.
+
+    QuickTime dates of a listed camera are local wall-clock time and are used as written instead of converted from UTC.
+    """
+    local = is_local_time_camera(tags, local_cameras)
     for pattern, utc in _TAG_PRIORITY:
         matches = [(key, pattern.fullmatch(key)) for key in tags]
         keyed = sorted(((int(m.group(1)) if m.groups() else 0, key) for key, m in matches if m is not None))
         for _, key in keyed:
-            moment = _parse(tags[key], utc, zone)
+            moment = _parse(tags[key], utc and not local, zone)
             if moment is not None:
                 return CaptureDate(moment, key)
     return None

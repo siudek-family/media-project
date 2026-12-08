@@ -10,7 +10,7 @@ from media_server.exiftool import ExiftoolClient, ExiftoolFailed, ExiftoolUnavai
 from media_server.filesystem import MediaFileService
 from media_server.libraries import Libraries
 from media_server.media_index import FileMetadata
-from media_server.normalization import CaptureDate, candidate
+from media_server.normalization import CaptureDate, LocalTimeCamera, candidate, capture_date
 from media_server.rename_candidates import CaptureDateReader
 from tests.media_fixtures import requires_exiftool, write_mp4, write_png
 
@@ -29,11 +29,15 @@ def test_client_reads_date_tags_under_g1_keys(client: ExiftoolClient, tmp_path: 
     png = write_png(tmp_path / "photo.png", EXIF_DateTimeOriginal="2020:05:12 14:30:15", PNG_CreationTime="2019:01:01 00:00:00")
     mp4 = write_mp4(tmp_path / "clip.mp4", datetime(2020, 5, 12, 12, 30, 15), datetime(2020, 5, 12, 12, 30, 16))
     mov = write_mp4(tmp_path / "phone.mov", None, None, Keys_CreationDate="2020:05:12 14:30:15+02:00")
+    camera = write_mp4(
+        tmp_path / "DSCN1853.MOV", datetime(2006, 12, 31, 23, 52, 57), None, UserData_Make="NIKON", UserData_Model="COOLPIX S3"
+    )
     missing = tmp_path / "missing.jpg"
-    tags = client.read_tags([png, mp4, mov, missing])
+    tags = client.read_tags([png, mp4, mov, camera, missing])
     assert tags[png] == {"ExifIFD:DateTimeOriginal": "2020:05:12 14:30:15", "PNG:CreationTime": "2019:01:01 00:00:00"}
     assert tags[mp4] == {"QuickTime:CreateDate": "2020:05:12 12:30:15", "Track1:MediaCreateDate": "2020:05:12 12:30:16"}
     assert tags[mov]["Keys:CreationDate"] == "2020:05:12 14:30:15+02:00"
+    assert tags[camera]["UserData:Make"] == "NIKON" and tags[camera]["UserData:Model"] == "COOLPIX S3"
     assert missing not in tags
 
 
@@ -119,6 +123,33 @@ def test_unchanged_file_is_not_read_twice(service: MediaFileService, client: Exi
     assert [[path.name for path in call] for call in reader.calls[1:]] == [["a.png"]]
     dates.purge("family", {"2020/05/b.png"})
     assert not dates.cached("family", "2020/05/a.png") and dates.cached("family", "2020/05/b.png")
+
+
+@requires_exiftool
+def test_listed_camera_quicktime_date_is_kept_and_others_converted(
+    service: MediaFileService, client: ExiftoolClient, tmp_path: Path
+) -> None:
+    root = tmp_path / "media"
+    (root / "2006" / "12").mkdir(parents=True)
+    raw = datetime(2006, 12, 31, 23, 52, 57)
+    write_mp4(root / "2006/12/DSCN1853.MOV", raw, None, UserData_Make="NIKON", UserData_Model="COOLPIX S3")
+    write_mp4(root / "2006/12/DSCN0001.MOV", raw, None, UserData_Make="NIKON", UserData_Model="COOLPIX S10")
+    dates = CaptureDateReader(service, client, WARSAW, frozenset({LocalTimeCamera("NIKON", "COOLPIX S3")}))
+    batch = [candidate("2006/12/DSCN1853.MOV"), candidate("2006/12/DSCN0001.MOV")]
+    records = {item.relative_path: _record(root, item.relative_path) for item in batch}
+    result = dates.lookup("family", batch, records)
+    assert result["2006/12/DSCN1853.MOV"] == CaptureDate(raw, "QuickTime:CreateDate")
+    assert result["2006/12/DSCN0001.MOV"] == CaptureDate(datetime(2007, 1, 1, 0, 52, 57), "QuickTime:CreateDate")
+    fresh = CaptureDateReader(service, client, WARSAW, frozenset({LocalTimeCamera("NIKON", "COOLPIX S3")}))
+    assert fresh.capture_date_of("family", "2006/12/DSCN1853.MOV") == CaptureDate(raw, "QuickTime:CreateDate")
+
+
+@requires_exiftool
+def test_numeric_looking_model_keeps_its_digits(client: ExiftoolClient, tmp_path: Path) -> None:
+    mov = write_mp4(tmp_path / "clip.mov", datetime(2006, 12, 31, 23, 52, 57), None, UserData_Make="Acme", UserData_Model="1.50")
+    tags = client.read_tags([mov])[mov]
+    assert tags["UserData:Model"] == "1.50"
+    assert capture_date(tags, WARSAW, frozenset({LocalTimeCamera("Acme", "1.50")})).time == datetime(2006, 12, 31, 23, 52, 57)
 
 
 def test_link_candidate_is_not_read(service: MediaFileService, tmp_path: Path) -> None:
