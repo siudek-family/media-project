@@ -114,7 +114,7 @@ Files SHALL be examined in ascending relative-path order. The rename-candidate, 
 
 ### Requirement: Candidate lists follow index changes
 
-The lists SHALL be recomputed after each full index pass and after index changes applied from change notifications or MCP mutations. Metadata reading SHALL NOT delay index traversal or notification handling.
+The lists SHALL be recomputed after each full index pass and after index changes applied from MCP mutations. Metadata reading SHALL NOT delay index traversal.
 
 #### Scenario: Renamed file leaves the list
 - **WHEN** a listed candidate is renamed to its proposed name and the index reflects the rename

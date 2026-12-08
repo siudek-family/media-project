@@ -57,8 +57,9 @@ async def happy(pkg: Path, sb: Path) -> None:
         # zeta first on purpose: listing must still be sorted
         "media_roots": {"zeta": str(sb / "media/zeta"), "alpha": str(sb / "media/alpha"), "dated": str(sb / "media/dated")},
         "catalog_root": str(sb / "catalog"),
-        # A long interval: after the first pass, index changes can only come from live notifications.
-        "index": {"reconcile_interval_seconds": 3600},
+        # A short interval: an external change appears with the next periodic pass. Passes of this tiny sandbox take
+        # milliseconds, so the root is almost always idle and ready between them.
+        "index": {"reconcile_interval_seconds": 5},
     })
     params = StdioServerParameters(command=PY, args=["-c", LAUNCH], cwd=str(pkg))
     async with stdio_client(params) as (read, write):
@@ -79,9 +80,9 @@ async def happy(pkg: Path, sb: Path) -> None:
             await call(session, "get_media_index_status", root_id="alpha")
             await call(session, "get_media_stats", root_id="alpha")
             await call(session, "get_media_stats", root_id="zeta")
-            # live notification: an external file must appear without a reconciliation pass
-            (sb / "media/alpha/sub/live.jpg").write_bytes(b"live")
-            for _ in range(50):
+            # periodic pass: an external file must appear after the next reconciliation
+            (sb / "media/alpha/sub/external.jpg").write_bytes(b"live")
+            for _ in range(100):
                 stats = json.loads((await session.call_tool("get_media_stats", {"root_id": "alpha"})).content[0].text)
                 if stats.get("by_kind", {}).get("image", {}).get("files") == 2:
                     break
