@@ -5,6 +5,7 @@ import pytest
 
 from media_server.config import load_media_service, parse_media_configuration
 from media_server.errors import MediaConfigurationError
+from media_server.normalization import LocalTimeCamera
 
 
 def _write_config(config_path: Path, media_root: Path, catalog_root: Path) -> None:
@@ -134,3 +135,45 @@ def test_timezone_defaults_to_warsaw_and_accepts_iana_names() -> None:
 def test_rejects_invalid_timezone(value: object) -> None:
     with pytest.raises(MediaConfigurationError, match="timezone"):
         parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "timezone": value})
+
+
+def test_local_time_cameras_default_to_empty_and_are_normalized() -> None:
+    data = {"media_roots": {"family": "/media"}, "catalog_root": "/catalog"}
+    assert parse_media_configuration(data).local_time_cameras == frozenset()
+    cameras = [{"make": " NIKON ", "model": "COOLPIX S3"}, {"make": "Canon", "model": "PowerShot A95"}]
+    config = parse_media_configuration({**data, "quicktime_local_time": cameras})
+    assert config.local_time_cameras == {LocalTimeCamera("nikon", "coolpix s3"), LocalTimeCamera("canon", "powershot a95")}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"make": "NIKON", "model": "COOLPIX S3"},
+        "NIKON",
+        None,
+        ["NIKON COOLPIX S3"],
+        [{"make": "NIKON"}],
+        [{"model": "COOLPIX S3"}],
+        [{"make": "NIKON", "model": "COOLPIX S3", "note": "x"}],
+        [{"make": "", "model": "COOLPIX S3"}],
+        [{"make": "NIKON", "model": "  "}],
+        [{"make": "NIKON", "model": 3}],
+    ],
+)
+def test_rejects_invalid_local_time_cameras(value: object) -> None:
+    with pytest.raises(MediaConfigurationError, match="quicktime_local_time"):
+        parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "quicktime_local_time": value})
+
+
+def test_loader_carries_local_time_cameras_to_the_service(tmp_path: Path) -> None:
+    media, catalog = tmp_path / "media", tmp_path / "catalog"
+    media.mkdir()
+    catalog.mkdir()
+    config_path = tmp_path / "config.json"
+    data = {
+        "media_roots": {"family": str(media)},
+        "catalog_root": str(catalog),
+        "quicktime_local_time": [{"make": "NIKON", "model": "COOLPIX S3"}],
+    }
+    config_path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_media_service(config_path).local_time_cameras == {LocalTimeCamera("nikon", "coolpix s3")}

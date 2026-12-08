@@ -22,6 +22,7 @@ from media_server.media_index import (
     MediaIndexConfiguration,
     MediaIndexDiagnostic,
 )
+from media_server.normalization import LocalTimeCamera
 from media_server.paths import is_link_or_reparse_point, is_link_or_reparse_stat, is_within, reject_link_components
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ class MediaFileService:
     def __init__(self, libraries: Libraries, inventory_dir: Path) -> None:
         self.index_configuration: MediaIndexConfiguration | None = None
         self.timezone: ZoneInfo = ZoneInfo("Europe/Warsaw")
+        self.local_time_cameras: frozenset[LocalTimeCamera] = frozenset()
         self._libraries = libraries
         self._inventory_dir = Path(inventory_dir)
         # Roots validated by the latest walk or listing; observe_directory reads times below them without re-validating.

@@ -34,6 +34,14 @@ It does not read arbitrary file contents (only embedded date metadata of rename 
    The server validates at startup that every configured path is absolute, exists, and is a directory. It exits with an error if a directory is missing or if the catalog overlaps a media root. Create the catalog directory before starting the server.
 
    The optional top-level `timezone` key names the IANA time zone (default `Europe/Warsaw`) used to express capture times that videos store in UTC as local time for rename candidates, for example `"timezone": "Europe/Warsaw"`. An unknown zone or a non-string value is a configuration error at startup.
+
+   The optional top-level `quicktime_local_time` key lists cameras that, against the QuickTime specification, store local wall-clock time instead of UTC in QuickTime `CreateDate` and `MediaCreateDate`; their videos would otherwise get capture times one or two hours late. Each entry has exactly a `make` and a `model`:
+
+   ```json
+   "quicktime_local_time": [{"make": "NIKON", "model": "COOLPIX S3"}]
+   ```
+
+   Copy the values that `exiftool -a -G1 -s -Make -Model <file>` reports for one of the camera's videos. A file matches when any make and any model it reports equal an entry, ignoring case and surrounding spaces; there are no wildcards. Listing a camera that does store UTC makes its videos one or two hours early, so list only cameras whose videos you have checked, for example against the file modification time. Anything other than a list of such objects is a configuration error at startup. The list is read at startup, so restart the server after changing it.
 3. Grant the Windows account running VS Code only the filesystem permissions required for the configured media and catalog directories. Application path validation is not a replacement for operating-system ACL isolation.
 4. Start/restart `media-files` in VS Code. `.vscode/mcp.json` invokes `uv run --locked media-mcp` with `media-mcp/` as the working directory. `uv` creates `.venv` if missing, synchronizes the local package and its runtime dependencies from `uv.lock`, then starts the server over stdio. No manual environment setup or `pip` command is needed for normal use.
 
@@ -179,7 +187,7 @@ For candidates only, the server reads the capture date with [exiftool](https://e
 1. EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate` (iPhone videos), EXIF `CreateDate`;
 2. only as fallbacks: QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` (AVCHD `.MTS`), XMP `DateCreated`, PNG `CreationTime`.
 
-Zero dates (`0000:00:00 00:00:00`) and malformed values are skipped. Filesystem dates are never used, so a file without a usable tag (for example one whose metadata a messaging app stripped) appears in neither list. Times are local wall-clock times: values with or without an offset are used as written, and only QuickTime `CreateDate` and `MediaCreateDate`, which are stored in UTC, are converted to the configured `timezone` (default `Europe/Warsaw`).
+Zero dates (`0000:00:00 00:00:00`) and malformed values are skipped. Filesystem dates are never used, so a file without a usable tag (for example one whose metadata a messaging app stripped) appears in neither list. Times are local wall-clock times: values with or without an offset are used as written, and only QuickTime `CreateDate` and `MediaCreateDate`, which are stored in UTC, are converted to the configured `timezone` (default `Europe/Warsaw`). For videos from a camera listed in `quicktime_local_time` these two tags are used as written too. The make and model are read in the same exiftool call as the dates, from whichever metadata group reports them.
 
 The **normalized name** is the date in 24-hour form, a dot, the normalized stem and the original final extension in lower case. The stem is the original name without its extension, transformed in this order:
 

@@ -216,6 +216,57 @@ async def test_stdio_rename_candidates_follow_reconciliation_and_renames(tmp_pat
         assert "Traceback" not in error_log.read()
 
 
+@pytest.mark.anyio
+@requires_exiftool
+async def test_stdio_listed_camera_video_keeps_local_time(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    root, catalog, control = tmp_path / "media", tmp_path / "catalog", tmp_path / "control"
+    month = root / "2006" / "12"
+    for directory in (month, catalog, control):
+        directory.mkdir(parents=True)
+    # The camera stores local time in QuickTime dates: 23:52:57 on New Year's Eve, not 00:52:57 on 1 January.
+    write_mp4(month / "DSCN1853.MOV", datetime(2006, 12, 31, 23, 52, 57), None, UserData_Make="NIKON", UserData_Model="COOLPIX S3")
+    (control / "release").write_text("continue")
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "media_roots": {"family": str(root)},
+                "catalog_root": str(catalog),
+                "index": {"reconcile_interval_seconds": 1},
+                "quicktime_local_time": [{"make": "Nikon", "model": "COOLPIX S3"}],
+            }
+        )
+    )
+    parameters = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).resolve()), "--serve", str(config_path), str(control)],
+        cwd=str(Path(__file__).resolve().parents[1]),
+    )
+    with (control / "stderr").open("w+") as error_log:
+        async with stdio_client(parameters, errlog=error_log) as (read, write):
+            async with ClientSession(read, write, read_timeout_seconds=5) as session:
+                await session.initialize()
+                lists = await wait_candidates(session, lambda response: True)
+                assert lists["misplaced"] == []
+                assert [(item["relative_path"], item["proposed_name"], item["capture_time"]) for item in lists["rename_candidates"]] == [
+                    ("2006/12/DSCN1853.MOV", "20061231-235257.DSCN1853.mov", "2006-12-31T23:52:57")
+                ]
+                result = await session.call_tool(
+                    "rename_media_file",
+                    {
+                        "root_id": "family",
+                        "source_path": "2006/12/DSCN1853.MOV",
+                        "destination_path": "2006/12/20061231-235257.DSCN1853.mov",
+                    },
+                )
+                assert not result.is_error
+                assert (month / "20061231-235257.DSCN1853.mov").is_file()
+        error_log.seek(0)
+        assert "Traceback" not in error_log.read()
+
+
 if __name__ == "__main__":
     assert len(sys.argv) == 4 and sys.argv[1] == "--serve"
     run_child(Path(sys.argv[2]), Path(sys.argv[3]))
