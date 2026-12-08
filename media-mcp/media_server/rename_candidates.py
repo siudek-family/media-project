@@ -15,7 +15,8 @@ from zoneinfo import ZoneInfo
 from media_server.errors import MediaAccessError
 from media_server.exiftool import ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
-from media_server.media_index import FileMetadata, IndexView
+from media_server.knowledge import KnowledgeBase
+from media_server.media_index import FileMetadata
 from media_server.normalization import (
     Candidate,
     CandidateLists,
@@ -132,7 +133,7 @@ class CandidateWorker:
     """
 
     def __init__(
-        self, view: IndexView, dates: CaptureDateReader, debounce_seconds: float = 2.0, debounce_cap_seconds: float = 10.0
+        self, view: KnowledgeBase, dates: CaptureDateReader, debounce_seconds: float = 2.0, debounce_cap_seconds: float = 10.0
     ) -> None:
         self.view = view
         self.dates = dates

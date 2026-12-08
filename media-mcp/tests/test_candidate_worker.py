@@ -9,8 +9,9 @@ import pytest
 from media_server.errors import MediaConfigurationError
 from media_server.exiftool import ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
+from media_server.knowledge import FilesObserved, KnowledgeBase, PassCompleted, PathsObservedAbsent
 from media_server.libraries import Libraries
-from media_server.media_index import FileMetadata, IndexView
+from media_server.media_index import FileMetadata
 from media_server.normalization import candidate
 from media_server.rename_candidates import CandidateWorker, CaptureDateReader
 
@@ -46,7 +47,7 @@ def setup(tmp_path: Path):
     root = tmp_path / "media"
     (root / "2020" / "05").mkdir(parents=True)
     service = MediaFileService(Libraries({"family": root}), tmp_path / "catalog")
-    view = IndexView(["family"])
+    view = KnowledgeBase(["family"])
     reader = FakeReader()
     worker = CandidateWorker(view, CaptureDateReader(service, reader, ZoneInfo("Europe/Warsaw")), 0.05, 0.2)
     worker.start()
@@ -54,13 +55,13 @@ def setup(tmp_path: Path):
     worker.stop()
 
 
-def _add(root: Path, view: IndexView, relative: str) -> None:
+def _add(root: Path, view: KnowledgeBase, relative: str) -> None:
     (root / relative).write_bytes(b"x")
-    view.publish("family", (FileMetadata(Path(relative).name, relative, 1, "t"),))
+    view.dispatch("family", FilesObserved((FileMetadata(Path(relative).name, relative, 1, "t"),), 0))
 
 
-def _verify(view: IndexView) -> None:
-    view.activity("family", "ready", verified=True, timestamp="2026-12-06T00:00:00+00:00")
+def _verify(view: KnowledgeBase) -> None:
+    view.dispatch("family", PassCompleted(0, "2026-12-06T00:00:00+00:00"))
 
 
 def test_lists_wait_for_first_verified_pass_then_appear(setup) -> None:
@@ -105,7 +106,7 @@ def test_published_change_triggers_recompute_and_reads_only_new_files(setup) -> 
     _until(lambda: worker.candidates("family")["current"])
     assert [item["relative_path"] for item in worker.candidates("family")["rename_candidates"]] == ["2020/05/a.jpg", "2020/05/b.jpg"]
     assert reader.reads == ["a.jpg", "b.jpg"]
-    view.publish("family", removed=("2020/05/a.jpg",))
+    view.dispatch("family", PathsObservedAbsent(("2020/05/a.jpg",), 0))
     _until(lambda: worker.candidates("family")["current"])
     assert [item["relative_path"] for item in worker.candidates("family")["rename_candidates"]] == ["2020/05/b.jpg"]
 

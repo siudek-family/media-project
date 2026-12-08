@@ -371,3 +371,43 @@ def test_shutdown_stops_worker(tmp_path: Path) -> None:
     with pytest.raises(MediaIndexMutationError, match="unavailable"):
         coordinator.acknowledge_mutation("family", "source", "destination")
     assert not coordinator._commands
+
+
+def test_mutation_on_one_root_during_another_roots_pass_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    (one / "source").write_bytes(b"x")
+    (two / "file").write_bytes(b"x")
+    coordinator = make_coordinator(tmp_path, {"one": one, "two": two})
+    paused, release = threading.Event(), threading.Event()
+    coordinator.start()
+    try:
+        wait_for(lambda: ready(coordinator, "one") and ready(coordinator, "two"))
+        original_walk = coordinator.service.walk_index
+
+        def walk(root_id: str, start: str = ""):
+            if root_id == "two":
+                yield from original_walk(root_id, start)
+                paused.set()
+                assert release.wait(5)
+            else:
+                yield from original_walk(root_id, start)
+
+        monkeypatch.setattr(coordinator.service, "walk_index", walk)
+        coordinator.request_reconciliation("two")
+        assert paused.wait(5)
+        # Root "one" is mutated while root "two" is in its pass; the end of that pass must not touch "one".
+        coordinator.service.rename_media_file("one", "source", "destination")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            acknowledgement = pool.submit(coordinator.acknowledge_mutation, "one", "source", "destination")
+            wait_for(lambda: pending(coordinator))
+            release.set()
+            acknowledgement.result(timeout=5)
+        wait_for(lambda: ready(coordinator, "two"))
+        reconcile(coordinator, "one")
+        assert paths(coordinator, "one") == ["destination"]
+        assert paths(coordinator, "two") == ["file"]
+    finally:
+        release.set()
+        coordinator.stop()

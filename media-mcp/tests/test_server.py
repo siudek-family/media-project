@@ -13,8 +13,9 @@ from mcp.server.transport_security import TransportSecuritySettings
 from media_server import exiftool, server
 from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
+from media_server.knowledge import FilesObserved, KnowledgeBase, PassCompleted, PassFailed, PassIncomplete, PassStarted
 from media_server.libraries import Libraries
-from media_server.media_index import FileMetadata, IndexView, MediaIndexConfiguration, MediaIndexDiagnostic
+from media_server.media_index import FileMetadata, MediaIndexConfiguration, MediaIndexDiagnostic
 from media_server.media_index_reconciler import MediaIndexMutationError, MediaIndexReconciler
 from tests.media_fixtures import requires_exiftool, write_png
 
@@ -190,11 +191,9 @@ async def test_mutation_acknowledgment_does_not_block_status(
 
 
 def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.MonkeyPatch) -> None:
-    view = IndexView(["family"])
-    view.publish(
-        "family",
-        (FileMetadata("z.mov", "z.mov", 1, "now"), FileMetadata("a.jpg", "nested/a.jpg", 2, "now"), FileMetadata("b", "b", 3, "now")),
-    )
+    view = KnowledgeBase(["family"])
+    records = (FileMetadata("z.mov", "z.mov", 1, "now"), FileMetadata("a.jpg", "nested/a.jpg", 2, "now"), FileMetadata("b", "b", 3, "now"))
+    view.dispatch("family", FilesObserved(records, 0))
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=view))
     monkeypatch.setattr(Path, "stat", lambda *args, **kwargs: pytest.fail("Query must not read filesystem"))
     stats = json.loads(server.get_media_stats("family"))
@@ -210,21 +209,23 @@ def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.
     status_keys = {"root_id", "record_count", "revision", "state", "verified", "last_successful_reconciliation_at", "errors"}
     assert set(json.loads(server.get_media_index_status("family"))) == status_keys
     assert set(stats) == status_keys | {"total", "media", "by_kind", "by_extension", "other_extensions"}
-    view.activity("family", "ready", verified=True, timestamp="historical")
+    view.dispatch("family", PassCompleted(0, "historical"))
     assert json.loads(server.get_media_index_status("family"))["verified"] is True
-    for state in ("scanning", "degraded", "error"):
-        error = MediaIndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
-        view.activity("family", state, errors=(error,))
+    error = MediaIndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
+    # A scanning root carries no errors: only a degraded or failed pass reports them.
+    for state, message in (("degraded", PassIncomplete(0, (error,))), ("scanning", PassStarted()), ("error", PassFailed(error))):
+        view.dispatch("family", message)
         for tool in (server.get_media_index_status, server.get_media_stats):
             status = json.loads(tool("family"))
             assert status["state"] == state
             assert status["verified"] is False
             assert status["last_successful_reconciliation_at"] == "historical"
-            assert status["errors"][0]["relative_path"] == "nested/a"
+            if state != "scanning":
+                assert status["errors"][0]["relative_path"] == "nested/a"
 
 
 def test_index_queries_reject_unknown_roots(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
+    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=KnowledgeBase(["family"])))
     for tool in [server.get_media_index_status, server.get_media_stats]:
         with pytest.raises(MediaConfigurationError, match="Unknown media root"):
             tool("unknown")
@@ -232,7 +233,7 @@ def test_index_queries_reject_unknown_roots(monkeypatch: pytest.MonkeyPatch) -> 
 
 @pytest.mark.anyio
 async def test_unknown_root_reaches_the_client_as_a_tool_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=IndexView(["family"])))
+    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=KnowledgeBase(["family"])))
     with pytest.raises(ToolError, match="Unknown media root: unknown"):
         await server.mcp.call_tool("get_media_stats", {"root_id": "unknown"})
 
