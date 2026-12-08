@@ -10,7 +10,6 @@ from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic
 from media_server.index_coordinator import IndexCoordinator, IndexMutationError
 from media_server.libraries import Libraries
-from media_server.watcher import ChangeHint
 
 
 def wait_for(predicate, timeout: float = 5) -> None:
@@ -21,9 +20,7 @@ def wait_for(predicate, timeout: float = 5) -> None:
         threading.Event().wait(0.002)
 
 
-def make_coordinator(
-    tmp_path: Path, roots: dict[str, Path] | None = None, interval: float = 60, batch: int = 1, debounce: float = 0.05
-) -> IndexCoordinator:
+def make_coordinator(tmp_path: Path, roots: dict[str, Path] | None = None, interval: float = 60, batch: int = 1) -> IndexCoordinator:
     if roots is None:
         root = tmp_path / "media"
         root.mkdir(exist_ok=True)
@@ -31,16 +28,7 @@ def make_coordinator(
     catalog = tmp_path / "catalog"
     catalog.mkdir(exist_ok=True)
     service = MediaFileService(Libraries(roots), catalog)
-    return IndexCoordinator(service, IndexConfiguration(interval), batch, debounce_seconds=debounce, debounce_cap_seconds=4 * debounce)
-
-
-def without_notifications(coordinator: IndexCoordinator, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Exercise periodic reconciliation alone, as on a mount that delivers no change notifications."""
-
-    def unavailable(root_id: str, root: Path) -> None:
-        raise OSError("simulated: inotify watch limit reached")
-
-    monkeypatch.setattr(coordinator.watcher, "watch", unavailable)
+    return IndexCoordinator(service, IndexConfiguration(interval), batch)
 
 
 def paths(coordinator: IndexCoordinator, root: str = "family") -> list[str]:
@@ -59,7 +47,6 @@ def reconcile(coordinator: IndexCoordinator, root: str = "family") -> None:
 
 def test_automatic_incremental_discovery_and_periodic_cycles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     coordinator = make_coordinator(tmp_path, interval=0.01)
-    without_notifications(coordinator, monkeypatch)
     first_published, release = threading.Event(), threading.Event()
     original = coordinator.service.walk_index
     (tmp_path / "media" / "first").write_bytes(b"x")
@@ -89,7 +76,6 @@ def test_automatic_incremental_discovery_and_periodic_cycles(tmp_path: Path, mon
 
 def test_pass_after_success_is_reconciling_and_stays_verified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     coordinator = make_coordinator(tmp_path, interval=3600)
-    without_notifications(coordinator, monkeypatch)
     (tmp_path / "media" / "first").write_bytes(b"x")
     coordinator.start()
     try:
@@ -120,7 +106,6 @@ def test_pass_after_success_is_reconciling_and_stays_verified(tmp_path: Path, mo
 def test_interval_runs_after_a_cycle_that_outlasts_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     interval = 0.5
     coordinator = make_coordinator(tmp_path, interval=interval)
-    without_notifications(coordinator, monkeypatch)
     started, release = threading.Event(), threading.Event()
     walks: list[float] = []
     original = coordinator.service.walk_index
@@ -147,9 +132,8 @@ def test_interval_runs_after_a_cycle_that_outlasts_it(tmp_path: Path, monkeypatc
 
 
 @pytest.mark.parametrize("interval", [60, 1e100])
-def test_external_changes_and_markers_converge_by_reconciliation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interval: float) -> None:
+def test_external_changes_and_markers_converge_by_reconciliation(tmp_path: Path, interval: float) -> None:
     coordinator = make_coordinator(tmp_path, interval=interval)
-    without_notifications(coordinator, monkeypatch)
     root = tmp_path / "media"
     (root / "a").write_bytes(b"x")
     (root / "deleted").write_bytes(b"x")
@@ -158,9 +142,7 @@ def test_external_changes_and_markers_converge_by_reconciliation(tmp_path: Path,
     coordinator.start()
     try:
         wait_for(lambda: ready(coordinator))
-        status = coordinator.view.status("family")
-        assert status["live_notifications"] is False
-        assert [error["code"] for error in status["errors"]] == ["notifications_unavailable"]
+        assert coordinator.view.status("family")["errors"] == []
         (root / "a").write_bytes(b"modified")
         (root / "deleted").unlink()
         (root / "album").rename(root / "renamed")
@@ -188,7 +170,6 @@ def test_incomplete_root_retains_records_and_other_roots_continue(tmp_path: Path
     two.mkdir()
     (one / "keep").write_bytes(b"x")
     coordinator = make_coordinator(tmp_path, {"one": one, "two": two})
-    without_notifications(coordinator, monkeypatch)
     coordinator.start()
     try:
         wait_for(lambda: ready(coordinator, "one") and ready(coordinator, "two"))
@@ -224,9 +205,8 @@ def test_incomplete_root_retains_records_and_other_roots_continue(tmp_path: Path
         coordinator.stop()
 
 
-def test_acknowledged_rename_and_moves_change_eligibility(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_acknowledged_rename_and_moves_change_eligibility(tmp_path: Path) -> None:
     coordinator = make_coordinator(tmp_path)
-    without_notifications(coordinator, monkeypatch)
     root = tmp_path / "media"
     (root / "source").write_bytes(b"x")
     (root / "excluded").mkdir()
@@ -256,7 +236,6 @@ def pending(coordinator: IndexCoordinator) -> bool:
 @pytest.mark.parametrize("operation", ["rename", "move"])
 def test_mutation_cannot_be_undone_by_older_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, operation: str) -> None:
     coordinator = make_coordinator(tmp_path)
-    without_notifications(coordinator, monkeypatch)
     root = tmp_path / "media"
     destination = "album/destination" if operation == "move" else "destination"
     if operation == "move":
@@ -310,7 +289,6 @@ def test_mutation_cannot_be_undone_by_older_batches(tmp_path: Path, monkeypatch:
 
 def test_successful_pass_removes_unseen_paths_except_newer_mutations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     coordinator = make_coordinator(tmp_path)
-    without_notifications(coordinator, monkeypatch)
     root = tmp_path / "media"
     for name in ("gone", "source", "stays"):
         (root / name).write_bytes(b"x")
@@ -383,179 +361,13 @@ def test_partial_success_keeps_filesystem_outcome_and_recovers(tmp_path: Path, m
         coordinator.stop()
 
 
-# Live change notifications: a one-hour interval means every change below can only arrive through a notification.
-
-
-def live_coordinator(tmp_path: Path) -> IndexCoordinator:
-    coordinator = make_coordinator(tmp_path, interval=3600, batch=4)
+def test_shutdown_stops_worker(tmp_path: Path) -> None:
+    coordinator = make_coordinator(tmp_path)
     coordinator.start()
-    wait_for(lambda: ready(coordinator) and coordinator.view.status("family")["live_notifications"])
-    return coordinator
-
-
-def test_notifications_reflect_file_changes_without_reconciliation(tmp_path: Path) -> None:
-    root = tmp_path / "media"
-    root.mkdir()
-    (root / "existing").write_bytes(b"x")
-    (root / "album").mkdir()
-    coordinator = live_coordinator(tmp_path)
-    try:
-        last = coordinator.view.status("family")["last_successful_reconciliation_at"]
-        (root / "created").write_bytes(b"x")
-        wait_for(lambda: paths(coordinator) == ["created", "existing"])
-        revision = coordinator.view.status("family")["revision"]
-        (root / "existing").write_bytes(b"modified")
-        wait_for(lambda: getattr(coordinator.view.record("family", "existing"), "size_bytes", None) == 8)
-        assert coordinator.view.status("family")["revision"] > revision
-        (root / "created").rename(root / "renamed")
-        wait_for(lambda: paths(coordinator) == ["existing", "renamed"])
-        (root / "renamed").rename(root / "album" / "moved")
-        wait_for(lambda: paths(coordinator) == ["album/moved", "existing"])
-        (root / "existing").unlink()
-        wait_for(lambda: paths(coordinator) == ["album/moved"])
-        assert coordinator.view.status("family")["last_successful_reconciliation_at"] == last
-    finally:
-        coordinator.stop()
-
-
-def test_notifications_reflect_directory_changes_and_markers(tmp_path: Path) -> None:
-    root = tmp_path / "media"
-    root.mkdir()
-    (root / "album" / "nested").mkdir(parents=True)
-    (root / "album" / "a").write_bytes(b"x")
-    (root / "album" / "nested" / "b").write_bytes(b"x")
-    (root / ".hidden").mkdir()
-    (root / ".hidden" / "c").write_bytes(b"x")
-    coordinator = live_coordinator(tmp_path)
-    try:
-        assert paths(coordinator) == [".hidden/c", "album/a", "album/nested/b"]
-        (root / "album").rename(root / "renamed")
-        wait_for(lambda: paths(coordinator) == [".hidden/c", "renamed/a", "renamed/nested/b"])
-        (root / "renamed" / "nested" / "no_media.json").write_text("{}")
-        wait_for(lambda: paths(coordinator) == [".hidden/c", "renamed/a"])
-        (root / "renamed" / "nested" / "no_media.json").unlink()
-        wait_for(lambda: paths(coordinator) == [".hidden/c", "renamed/a", "renamed/nested/b"])
-        (root / ".hidden" / "no_media.json").write_text("{}")
-        wait_for(lambda: paths(coordinator) == ["renamed/a", "renamed/nested/b"])
-        for path in sorted((root / "renamed").rglob("*"), reverse=True):
-            path.rmdir() if path.is_dir() else path.unlink()
-        (root / "renamed").rmdir()
-        wait_for(lambda: paths(coordinator) == [])
-        (root / "copied" / "deep").mkdir(parents=True)
-        (root / "copied" / "deep" / "d").write_bytes(b"x")
-        wait_for(lambda: paths(coordinator) == ["copied/deep/d"])
-    finally:
-        coordinator.stop()
-
-
-def test_notifications_never_index_links(tmp_path: Path) -> None:
-    root = tmp_path / "media"
-    root.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "secret").write_bytes(b"x")
-    coordinator = live_coordinator(tmp_path)
-    try:
-        (root / "linked-dir").symlink_to(outside, target_is_directory=True)
-        (root / "linked-file").symlink_to(outside / "secret")
-        (root / "marker").write_bytes(b"x")
-        wait_for(lambda: paths(coordinator) == ["marker"])
-        (outside / "more").write_bytes(b"x")
-        time.sleep(0.3)
-        assert paths(coordinator) == ["marker"]
-    finally:
-        coordinator.stop()
-
-
-def test_hints_are_coalesced_and_debounced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = tmp_path / "media"
-    coordinator = make_coordinator(tmp_path, interval=3600, debounce=0.2)
-    without_notifications(coordinator, monkeypatch)
-    observed: list[str] = []
-    original_info = coordinator.service.index_file_info
-
-    def info(root_id: str, relative_path: str):
-        observed.append(relative_path)
-        return original_info(root_id, relative_path)
-
-    monkeypatch.setattr(coordinator.service, "index_file_info", info)
-    coordinator.start()
-    try:
-        wait_for(lambda: ready(coordinator))
-        (root / "burst").write_bytes(b"x")
-        for _ in range(20):
-            coordinator.hint(ChangeHint("family", "burst", False))
-        time.sleep(0.05)
-        assert paths(coordinator) == []
-        wait_for(lambda: paths(coordinator) == ["burst"])
-        assert observed == ["burst"]
-    finally:
-        coordinator.stop()
-
-
-def test_unavailable_notifications_fall_back_per_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    live, polled = tmp_path / "live", tmp_path / "polled"
-    live.mkdir()
-    polled.mkdir()
-    coordinator = make_coordinator(tmp_path, {"live": live, "polled": polled}, interval=0.3)
-    original_watch = coordinator.watcher.watch
-    attempts: list[str] = []
-
-    def watch(root_id: str, root: Path) -> None:
-        attempts.append(root_id)
-        if root_id == "polled":
-            raise OSError("simulated: inotify watch limit reached")
-        original_watch(root_id, root)
-
-    monkeypatch.setattr(coordinator.watcher, "watch", watch)
-    coordinator.start()
-    try:
-        wait_for(lambda: ready(coordinator, "live") and ready(coordinator, "polled"))
-        assert coordinator.view.status("live")["live_notifications"] is True
-        status = coordinator.view.status("polled")
-        assert status["live_notifications"] is False
-        assert status["verified"] is True
-        assert [error["code"] for error in status["errors"]] == ["notifications_unavailable"]
-        assert str(tmp_path) not in str(status)
-        (polled / "file").write_bytes(b"x")
-        wait_for(lambda: paths(coordinator, "polled") == ["file"])
-        assert attempts.count("live") == 1
-        wait_for(lambda: attempts.count("polled") >= 2)
-    finally:
-        coordinator.stop()
-
-
-def test_overflow_requests_prompt_reconciliation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    coordinator = make_coordinator(tmp_path, interval=3600)
-    without_notifications(coordinator, monkeypatch)
-    coordinator.start()
-    try:
-        wait_for(lambda: ready(coordinator))
-        (tmp_path / "media" / "missed").write_bytes(b"x")
-        coordinator.notifications_lost("family", subscription_ended=False)
-        wait_for(lambda: paths(coordinator) == ["missed"])
-    finally:
-        coordinator.stop()
-
-
-def test_ended_subscription_is_reported_and_retried(tmp_path: Path) -> None:
-    coordinator = make_coordinator(tmp_path, interval=0.3)
-    coordinator.start()
-    try:
-        wait_for(lambda: coordinator.view.status("family")["live_notifications"])
-        coordinator.notifications_lost("family", subscription_ended=True)
-        wait_for(lambda: not coordinator.view.status("family")["live_notifications"])
-        assert coordinator.view.status("family")["errors"][-1]["code"] == "notifications_unavailable"
-        wait_for(lambda: coordinator.view.status("family")["live_notifications"])
-        wait_for(lambda: coordinator.view.status("family")["errors"] == [])
-    finally:
-        coordinator.stop()
-
-
-def test_shutdown_stops_watcher_and_worker(tmp_path: Path) -> None:
-    coordinator = live_coordinator(tmp_path)
+    wait_for(lambda: ready(coordinator))
     coordinator.stop()
     assert not coordinator.running
-    assert not any(thread.name in ("media-index", "media-index-watcher") for thread in threading.enumerate())
-    coordinator.hint(ChangeHint("family", "ignored", False))
+    assert not any(thread.name == "media-index" for thread in threading.enumerate())
+    with pytest.raises(IndexMutationError, match="unavailable"):
+        coordinator.acknowledge_mutation("family", "source", "destination")
     assert not coordinator._commands

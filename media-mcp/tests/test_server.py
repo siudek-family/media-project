@@ -16,7 +16,6 @@ from media_server.filesystem import MediaFileService
 from media_server.index import FileMetadata, IndexConfiguration, IndexDiagnostic, IndexView
 from media_server.index_coordinator import IndexCoordinator, IndexMutationError
 from media_server.libraries import Libraries
-from media_server.watcher import MediaWatcher
 from tests.media_fixtures import requires_exiftool, write_png
 
 
@@ -133,7 +132,7 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
             assert coordinator.view.status("family")["last_successful_reconciliation_at"] is None
         with pytest.raises(IndexMutationError, match="unavailable"):
             coordinator.acknowledge_mutation("family", "source", "dest")
-        assert not any(thread.name == "media-index-watcher" for thread in threading.enumerate())
+        assert not any(thread.name == "media-index" for thread in threading.enumerate())
         assert sorted(path.name for path in tmp_path.iterdir()) == ["catalog", "media"]
     finally:
         release.set()
@@ -141,29 +140,6 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
             await lifespan.__aexit__(None, None, None)
         elif not shutdown.done():
             await shutdown
-
-
-@pytest.mark.anyio
-async def test_lifespan_starts_when_notifications_are_unavailable(
-    index_service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / "media" / "file").write_bytes(b"x")
-
-    def unavailable(self, root_id: str, root: Path) -> None:
-        raise OSError(f"simulated watch limit for {root}")
-
-    monkeypatch.setattr(MediaWatcher, "watch", unavailable)
-    async with server.index_lifespan(server.mcp):
-        await wait_for(lambda: json.loads(server.get_media_index_status("family"))["state"] == "ready")
-        status = json.loads(server.get_media_index_status("family"))
-        assert status["live_notifications"] is False
-        assert status["verified"] is True
-        assert [error["code"] for error in status["errors"]] == ["notifications_unavailable"]
-        assert str(tmp_path) not in json.dumps(status)
-        stats = json.loads(server.get_media_stats("family"))
-        assert stats["total"] == {"files": 1, "bytes": 1}
-        assert str(tmp_path) not in json.dumps(stats)
-    assert server.media_index is None
 
 
 @pytest.mark.anyio
@@ -230,6 +206,10 @@ def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.
     assert stats["record_count"] == 3
     assert stats["revision"] == json.loads(server.get_media_index_status("family"))["revision"]
     assert stats["state"] == "scanning" and stats["verified"] is False
+    # Status reports completeness and freshness only; no notification state.
+    status_keys = {"root_id", "record_count", "revision", "state", "verified", "last_successful_reconciliation_at", "errors"}
+    assert set(json.loads(server.get_media_index_status("family"))) == status_keys
+    assert set(stats) == status_keys | {"total", "media", "by_kind", "by_extension", "other_extensions"}
     view.activity("family", "ready", verified=True, timestamp="historical")
     assert json.loads(server.get_media_index_status("family"))["verified"] is True
     for state in ("scanning", "degraded", "error"):

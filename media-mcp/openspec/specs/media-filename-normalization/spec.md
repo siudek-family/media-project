@@ -8,23 +8,27 @@ Identify media files in dated `yyyy/MM` folders that lack a normalized date-base
 
 ### Requirement: Rename candidates are selected by path
 
-A file SHALL be a rename candidate only if its root-relative path is exactly `yyyy/MM/<name>`, with a four-digit year and a month from `01` to `12`, and its name does not start with the normalized prefix `yyyyMMdd-hhmmss.` or `yyyyMMdd-hhmmss-N.`. Selection SHALL use indexed paths only and SHALL consider only files the index holds.
+A file SHALL be a rename candidate only if it is in a dated zone (directly in a root-level `yyyy/MM` folder, with a four-digit year and a month from `01` to `12`, or directly in one event folder below it) and its name does not start with the date prefix `yyyyMMdd-HHmmss.` or `yyyyMMdd-HHmmss-N.`. Selection SHALL use indexed paths only and SHALL consider only files the index holds.
 
 #### Scenario: Camera file in a month folder is a candidate
 - **WHEN** the index holds `2020/05/IMG_1234.JPG`
 - **THEN** that file is a rename candidate
 
+#### Scenario: Camera file in an event folder is a candidate
+- **WHEN** the index holds `2020/05/event/IMG_4.jpg`
+- **THEN** that file is a rename candidate
+
 #### Scenario: Already normalized names are not candidates
-- **WHEN** the index holds `2020/05/20200512-143015.IMG_1234.jpg` or `2020/05/20200512-143015-1.IMG_1234.jpg`
+- **WHEN** the index holds `2020/05/20200512-143015.IMG_1234.jpg` or `2020/05/20200512-143015-1.IMG 1234.JPG`
 - **THEN** neither file is a rename candidate
 
 #### Scenario: Files outside a root-level month folder are not candidates
-- **WHEN** the index holds `Wakacje/2020/05/IMG_1.jpg`, `2020/IMG_2.jpg`, `2020/13/IMG_3.jpg` or `2020/05/event/IMG_4.jpg`
+- **WHEN** the index holds `Wakacje/2020/05/IMG_1.jpg`, `2020/IMG_2.jpg`, `2020/13/IMG_3.jpg` or `2020/05/event/day1/IMG_5.jpg`
 - **THEN** none of those files is a rename candidate
 
 #### Scenario: Name with another date format is still a candidate
 - **WHEN** the index holds `2020/05/IMG_20200512_143015.jpg`
-- **THEN** that file is a rename candidate, and its original name is kept unchanged in the proposal
+- **THEN** that file is a rename candidate, and its original stem is kept unchanged in the proposal
 
 ### Requirement: Capture date comes from embedded metadata with ordered fallbacks
 
@@ -64,11 +68,15 @@ The capture date and time SHALL be local wall-clock time. Values without an offs
 
 ### Requirement: Proposed name format
 
-The proposed name SHALL be the capture time as `yyyyMMdd-HHmmss` (24-hour), a dot and the original name with its final extension in lower case. If that name already exists in the folder or is proposed for another file there, the proposal SHALL use the lowest `-N` suffix after the time (`yyyyMMdd-HHmmss-N.`) that makes it unique.
+The proposed name of a rename candidate whose capture month is allowed for its folder SHALL be its normalized file name. A candidate without a normalized name SHALL NOT be proposed.
 
 #### Scenario: Name and extension case
 - **WHEN** `2020/05/IMG_1234.JPG` was captured at 2020-05-12 14:30:15
 - **THEN** the proposed name is `20200512-143015.IMG_1234.jpg`
+
+#### Scenario: Spaces and mojibake
+- **WHEN** `2006/12/Obraz Å¼Ã³Å‚w.JPG` was captured at 2006-12-24 18:00:00
+- **THEN** the proposed name is `20061224-180000.Obraz_żółw.jpg`
 
 #### Scenario: Collision with an existing file
 - **WHEN** `2020/05/20200512-143015.IMG_1234.jpg` already exists and `2020/05/IMG_1234.JPG` was captured at 2020-05-12 14:30:15
@@ -76,16 +84,24 @@ The proposed name SHALL be the capture time as `yyyyMMdd-HHmmss` (24-hour), a do
 
 ### Requirement: Files whose capture month contradicts their folder are reported as misplaced
 
-A candidate whose capture year and month differ from its `yyyy/MM` folder SHALL NOT receive a proposed name. It SHALL be reported as misplaced with its relative path, capture date and time, and the `yyyy/MM` folder that matches its capture date.
+A rename candidate whose capture month is not allowed for its folder SHALL NOT receive a proposed name. It SHALL be reported as misplaced with its relative path and capture date and time, and with the `yyyy/MM` folder that matches its capture date for the month zone or the allowed months for an event folder. A file with a date prefix whose prefix month is not allowed SHALL be reported as misplaced in the same way, with the prefix as its date source and without reading metadata.
 
 #### Scenario: Wrong month folder
 - **WHEN** `2020/05/IMG_9.jpg` has a capture date of 2019-03-02 10:00:00
 - **THEN** it is in the misplaced list with expected folder `2019/03`
 - **AND** it is not in the rename-candidate list
 
+#### Scenario: Event folder outside its two months
+- **WHEN** `2003/08/wakacje/IMG_7.jpg` has a capture date of 2003-10-01 09:00:00
+- **THEN** it is in the misplaced list with allowed months `2003/08` and `2003/09`
+
+#### Scenario: Prefixed file in the wrong month
+- **WHEN** the index holds `2006/12/20070101-005257.DSCN1853.mov`
+- **THEN** it is in the misplaced list with capture time 2007-01-01 00:52:57, expected folder `2007/01` and the file name as date source
+
 ### Requirement: Bounded, deterministic candidate lists
 
-Candidates SHALL be examined in ascending relative-path order. Each list SHALL hold at most the first 10 qualifying files in that order and SHALL be marked truncated when an 11th qualifying file exists. Examination MAY stop once both lists are truncated; the response SHALL NOT report a total count of qualifying files.
+Files SHALL be examined in ascending relative-path order. The rename-candidate, misplaced and format-fix lists SHALL each hold at most the first 10 qualifying files in that order and SHALL each be marked truncated when an 11th qualifying file exists. Examination of metadata MAY stop once the rename-candidate and misplaced lists are both truncated; the response SHALL NOT report a total count for those two lists. The format-fix list SHALL report its total count.
 
 #### Scenario: More than ten qualifying files
 - **WHEN** a root has 50 files that qualify for a proposed name
@@ -98,7 +114,7 @@ Candidates SHALL be examined in ascending relative-path order. Each list SHALL h
 
 ### Requirement: Candidate lists follow index changes
 
-The lists SHALL be recomputed after each full index pass and after index changes applied from change notifications or MCP mutations. Metadata reading SHALL NOT delay index traversal or notification handling.
+The lists SHALL be recomputed after each full index pass and after index changes applied from MCP mutations. Metadata reading SHALL NOT delay index traversal.
 
 #### Scenario: Renamed file leaves the list
 - **WHEN** a listed candidate is renamed to its proposed name and the index reflects the rename
@@ -110,11 +126,11 @@ The lists SHALL be recomputed after each full index pass and after index changes
 
 ### Requirement: Rename candidate tool
 
-The server SHALL expose `get_rename_candidates(root_id)` that returns the rename-candidate list, the misplaced list, a truncation flag for each, the index revision the lists were computed from and whether they reflect a verified index and the current revision. It SHALL rename nothing and SHALL NOT disclose absolute host paths.
+The server SHALL expose `get_rename_candidates(root_id)` that returns the rename-candidate list, the misplaced list and the format-fix list, a truncation flag for each, the total number of format fixes, the index revision the lists were computed from and whether they reflect a verified index and the current revision. It SHALL rename nothing and SHALL NOT disclose absolute host paths.
 
 #### Scenario: Lists are returned with freshness
 - **WHEN** a client calls the tool for a verified root whose lists are up to date
-- **THEN** the response contains both lists, their truncation flags, and indicates that they match the current index revision
+- **THEN** the response contains the three lists, their truncation flags and the format-fix total, and indicates that they match the current index revision
 
 #### Scenario: Lists while scanning or recomputing
 - **WHEN** a client calls the tool while the root is still being scanned or the lists are being recomputed
@@ -134,7 +150,7 @@ The server SHALL expose `get_rename_candidates(root_id)` that returns the rename
 
 ### Requirement: Metadata reading stays safe and bounded
 
-Metadata SHALL be read only for candidates, only from regular files inside the root after the same link and confinement checks that existing tools apply, and never written. Results SHALL be cached in memory per file by size and modification time and SHALL NOT be persisted. If exiftool is unavailable, the tool SHALL report an explicit error while the rest of the server keeps working.
+Metadata SHALL be read only for rename candidates and for the source of a `rename_media_file` call in a dated zone that has no date prefix, only from regular files inside the root after the same link and confinement checks that existing tools apply, and never written. Results SHALL be cached in memory per file by size and modification time and SHALL NOT be persisted. If exiftool is unavailable, the tool SHALL report an explicit error while the rest of the server keeps working.
 
 #### Scenario: Unchanged file is not read again
 - **WHEN** lists are recomputed and a candidate's size and modification time are unchanged since its metadata was read
@@ -147,7 +163,7 @@ Metadata SHALL be read only for candidates, only from regular files inside the r
 #### Scenario: exiftool missing
 - **WHEN** exiftool cannot be started
 - **THEN** `get_rename_candidates` reports that metadata reading is unavailable
-- **AND** indexing and all other tools keep working
+- **AND** indexing and all other tools keep working, except that `rename_media_file` refuses renames that need a capture date
 
 ### Requirement: Time zone configuration
 
@@ -160,3 +176,196 @@ The configuration SHALL accept an optional top-level `timezone` with an IANA tim
 #### Scenario: Invalid time zone
 - **WHEN** `timezone` is `"Mars/Olympus"` or a number
 - **THEN** the server reports a configuration error before starting background indexing
+
+### Requirement: Dated folder zones
+
+The dated library SHALL consist of two zones with a date-prefix naming rule: files directly in a root-level `yyyy/MM` folder, and files directly in one subfolder of such a folder (`yyyy/MM/<folder>/<file>`), called an event folder. Files directly in a root-level `yyyy` folder, and files nested deeper than one level below `yyyy/MM`, SHALL be in a reserved zone with no naming rule yet. All other files SHALL have no naming rule.
+
+#### Scenario: Zone of each path
+- **WHEN** the index holds `2003/08/HPIM0225.JPG`, `2003/08/wakacje/HPIM0230.JPG`, `2003/HPIM0001.JPG`, `2003/08/wakacje/dzien1/a.jpg` and `dokumenty/skan 01.PDF`
+- **THEN** the first is in the month zone, the second in the event zone, the third and fourth in the reserved zone, and the fifth has no naming rule
+
+#### Scenario: Invalid month folders are not dated
+- **WHEN** the index holds `2003/13/a.jpg` or `2003/8/a.jpg`
+- **THEN** neither file is in a dated zone
+
+### Requirement: Allowed capture months per folder
+
+A file in the month zone SHALL have an allowed capture month equal to its `yyyy/MM` folder. A file in an event folder SHALL have two allowed capture months: its `yyyy/MM` folder and the following month, where December is followed by January of the next year.
+
+#### Scenario: Month folder allows only its month
+- **WHEN** a file in `2003/08` has a capture date in September 2003
+- **THEN** its capture month is not allowed
+
+#### Scenario: Event folder allows the next month
+- **WHEN** a file in `2003/08/wakacje` has a capture date of 2003-09-03
+- **THEN** its capture month is allowed
+
+#### Scenario: Year boundary
+- **WHEN** a file in `2006/12/sylwester` has a capture date of 2007-01-01 00:52:57
+- **THEN** its capture month is allowed
+
+### Requirement: Normalized stem
+
+The normalized stem SHALL be derived from the original name without its final extension: first repair mis-decoded UTF-8, then apply Unicode NFC, then remove leading and trailing whitespace, then replace every run of whitespace with a single `_`. Other characters SHALL be kept unchanged, including letters with diacritics. A stem that is empty after this SHALL have no normalized name.
+
+#### Scenario: Spaces become single underscores
+- **WHEN** the original name is `Moje   wakacje.JPG` or `Obraz 002  .jpg`
+- **THEN** the normalized stems are `Moje_wakacje` and `Obraz_002`
+
+#### Scenario: Leading and trailing whitespace is removed
+- **WHEN** the original name is ` foto .jpg` or a name whose stem contains a no-break space between words
+- **THEN** the leading and trailing whitespace is removed and the no-break space is treated as whitespace
+
+#### Scenario: Empty stem
+- **WHEN** the original name is `   .jpg`
+- **THEN** the file has no normalized name
+
+#### Scenario: Diacritics are kept
+- **WHEN** the original name is `Kraków żółw.jpg`
+- **THEN** the normalized stem is `Kraków_żółw`
+
+### Requirement: Mis-decoded UTF-8 names are repaired
+
+A stem SHALL be repaired when it is UTF-8 text that was decoded as Windows-1252: its characters, mapped back to Windows-1252 bytes, with the five bytes that Windows-1252 leaves undefined mapped to the C1 control characters of the same value, decode as valid UTF-8 to a different text. Otherwise the stem SHALL be kept. Stems whose garbled characters were replaced by U+FFFD SHALL NOT be repaired.
+
+#### Scenario: Garbled Polish letters
+- **WHEN** the stem is `Obraz Å¼Ã³Å‚w` or `zaÅ¼Ã³Å‚Ä‡ gÄ™Å›lÄ… jaÅºÅ„`
+- **THEN** the repaired stems are `Obraz żółw` and `zażółć gęślą jaźń`
+
+#### Scenario: Undefined Windows-1252 byte
+- **WHEN** the stem is `Å` followed by U+0081, then `Ã³dÅº`
+- **THEN** the repaired stem is `Łódź`
+
+#### Scenario: Correct names are not changed
+- **WHEN** the stem is `IMG_1234`, `Café`, `żółw` or `Å�Ã³dÅº`, where `�` is U+FFFD
+- **THEN** it is kept unchanged
+
+### Requirement: Normalized file name
+
+The normalized name of a file in a dated zone SHALL be a date and time as `yyyyMMdd-HHmmss` (24-hour), an optional `-N` suffix, a dot, the normalized stem, and the original final extension in lower case. The date SHALL be the capture date for a file without a date prefix and the date in its prefix for a file that has one. The suffix SHALL be the lowest `N` that makes the name unique among the other files of the folder, ignoring case, and SHALL be omitted when the name without it is free.
+
+#### Scenario: Name from the capture date
+- **WHEN** `2003/08/HPIM0225.JPG` was captured at 2003-08-25 15:56:28
+- **THEN** its normalized name is `20030825-155628.HPIM0225.jpg`
+
+#### Scenario: Spaces and extension in one name
+- **WHEN** `2006/10/Obraz 002.JPG` was captured at 2006-10-19 08:22:40
+- **THEN** its normalized name is `20061019-082240.Obraz_002.jpg`
+
+#### Scenario: Prefixed name keeps its date
+- **WHEN** a folder holds `20061019-082240.Obraz 002.JPG`
+- **THEN** its normalized name is `20061019-082240.Obraz_002.jpg`, whatever its embedded capture date is
+
+#### Scenario: Collision with another file
+- **WHEN** `2020/05/20200512-143015.IMG_1234.jpg` already exists and `2020/05/IMG_1234.JPG` was captured at 2020-05-12 14:30:15
+- **THEN** the normalized name of `IMG_1234.JPG` is `20200512-143015-1.IMG_1234.jpg`
+
+#### Scenario: A file does not collide with itself
+- **WHEN** a folder holds only `20200512-143015.IMG_1234.JPG`
+- **THEN** its normalized name is `20200512-143015.IMG_1234.jpg`, without a suffix
+
+### Requirement: Files with a date prefix that are not normalized are listed as format fixes
+
+A file in a dated zone whose name has a date prefix followed by a stem and an extension, whose name differs from its normalized name, and whose prefix month is allowed for its folder SHALL be listed as a format fix with its relative path and normalized name. Format fixes SHALL be found from indexed paths alone, without reading file contents. The response SHALL report the total number of format fixes in the root.
+
+#### Scenario: Prefixed name with spaces
+- **WHEN** the index holds `2006/10/20061019-082240.Obraz 002.jpg`
+- **THEN** it is listed as a format fix with the name `20061019-082240.Obraz_002.jpg`
+
+#### Scenario: Already normalized name
+- **WHEN** the index holds `2003/08/20030825-155628.HPIM0225.jpg` and no other file in the folder has a name differing only in case
+- **THEN** it is not listed in any group
+
+#### Scenario: Only a word after the prefix
+- **WHEN** the index holds `2020/05/20200501-120000.JPG` or `2020/05/20200512-230000.README`
+- **THEN** neither is listed as a format fix, and `rename_media_file` refuses to rename them
+
+#### Scenario: Two fixes in one folder
+- **WHEN** the index holds `2020/05/20200501-120000-1.a b.jpg` and `2020/05/20200501-120000.a b.jpg`
+- **THEN** their format fixes are `20200501-120000.a_b.jpg` and `20200501-120000-1.a_b.jpg`, and no format fix or rename proposal in a folder repeats another's name
+
+#### Scenario: Total count
+- **WHEN** a root has 37 format fixes
+- **THEN** the format-fix list holds the first 10 in path order, is marked truncated, and the total is 37
+
+### Requirement: rename_media_file accepts only the normalized name in dated zones
+
+In a dated zone, `rename_media_file` SHALL accept a rename only when the destination equals the source's normalized name, computed against the live folder at the time of the call, or that name with another `-N` suffix not used in the folder. It SHALL refuse the rename, with an explicit error that names the expected name when one exists, when the source is already normalized, has no normalized name, or has a capture or prefix month that is not allowed for its folder.
+
+#### Scenario: Applying a proposal
+- **WHEN** a client renames `2003/08/HPIM0225.JPG`, captured at 2003-08-25 15:56:28, to `20030825-155628.HPIM0225.jpg`
+- **THEN** the rename succeeds
+
+#### Scenario: Suffixed proposals applied in any order
+- **WHEN** `2020/05/a.jpg` and `2020/05/a .jpg` were both captured at 2020-05-12 14:30:15 and a client first renames `a .jpg` to `20200512-143015-1.a.jpg`
+- **THEN** the rename succeeds, and renaming `a.jpg` to `20200512-143015.a.jpg` afterwards succeeds too
+
+#### Scenario: Wrong date in the destination
+- **WHEN** a client renames `2003/08/HPIM0225.JPG`, captured at 2003-08-25 15:56:28, to `20030825-120000.HPIM0225.jpg`
+- **THEN** the rename is refused and the error names `20030825-155628.HPIM0225.jpg`
+
+#### Scenario: Destination keeps spaces or upper-case extension
+- **WHEN** a client renames `2006/10/Obraz 002.JPG` to `20061019-082240.Obraz 002.JPG`
+- **THEN** the rename is refused
+
+#### Scenario: Free-form name in a dated folder
+- **WHEN** a client renames `2003/08/HPIM0225.JPG` to `plaża.jpg`
+- **THEN** the rename is refused
+
+#### Scenario: Format fix
+- **WHEN** a client renames `2006/10/20061019-082240.Obraz 002.jpg` to `20061019-082240.Obraz_002.jpg`
+- **THEN** the rename succeeds without reading the file's metadata
+
+#### Scenario: Extension-case-only fix on a case-insensitive filesystem
+- **WHEN** a client renames `2003/08/20030825-155628.HPIM0225.JPG` to `20030825-155628.HPIM0225.jpg` on a filesystem that ignores case
+- **THEN** the rename succeeds and the file's name on disk has the lower-case extension
+
+#### Scenario: Already normalized source
+- **WHEN** a client renames `2003/08/20030825-155628.HPIM0225.jpg` to any other name
+- **THEN** the rename is refused
+
+#### Scenario: Misplaced file
+- **WHEN** a client renames `2006/12/Obraz 036.jpg`, captured on 2006-10-12, to `20061012-091554.Obraz_036.jpg`
+- **THEN** the rename is refused because October is not allowed in `2006/12`
+
+#### Scenario: Event folder with next-month capture
+- **WHEN** a client renames `2003/08/wakacje/HPIM0300.JPG`, captured at 2003-09-02 10:00:00, to `20030902-100000.HPIM0300.jpg`
+- **THEN** the rename succeeds
+
+### Requirement: Rename check reads the capture date
+
+For a source without a date prefix, `rename_media_file` SHALL determine the capture date as `get_rename_candidates` does. It SHALL use a cached result when the file's size and modification time are unchanged and otherwise read that one file's metadata. The rename SHALL be refused when the file has no usable capture date or metadata reading is unavailable.
+
+#### Scenario: Cached date is reused
+- **WHEN** a client applies a proposal that `get_rename_candidates` just returned and the file is unchanged
+- **THEN** the file's metadata is not read again
+
+#### Scenario: No usable date
+- **WHEN** a client renames a file without a date prefix whose metadata has no usable date tag
+- **THEN** the rename is refused
+
+#### Scenario: exiftool missing
+- **WHEN** exiftool cannot be started and a client renames a file without a date prefix in a dated zone
+- **THEN** the rename is refused with an error saying metadata reading is unavailable
+- **AND** a format fix of a prefixed file still succeeds
+
+### Requirement: rename_media_file refuses renames in the reserved zone
+
+`rename_media_file` SHALL refuse every rename whose source is in the reserved zone, with an explicit error saying that no naming rule is defined there yet.
+
+#### Scenario: File directly in a year folder
+- **WHEN** a client renames `2003/HPIM0001.JPG` to any name
+- **THEN** the rename is refused
+
+#### Scenario: File nested below an event folder
+- **WHEN** a client renames `2003/08/wakacje/dzien1/a.jpg` to any name
+- **THEN** the rename is refused
+
+### Requirement: Renames outside the dated library are unrestricted
+
+Outside the dated and reserved zones, `rename_media_file` SHALL accept any same-folder rename that it accepted before this change, with its existing confinement, link and no-overwrite checks.
+
+#### Scenario: Free rename elsewhere
+- **WHEN** a client renames `dokumenty/skan 01.PDF` to `dokumenty/skan_01.pdf`
+- **THEN** the rename succeeds

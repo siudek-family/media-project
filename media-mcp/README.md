@@ -60,7 +60,7 @@ The environment is checked on every start; synchronized packages are reused with
 
 ### Media index
 
-The server keeps a list of every eligible file in memory. It is never written to disk: each start builds it from scratch with a background discovery pass, and native change notifications plus periodic reconciliation keep it current while the server runs.
+The server keeps a list of every eligible file in memory. It is never written to disk: each start builds it from scratch with a background discovery pass, and periodic reconciliation keeps it current while the server runs. External changes (made outside this server's tools) appear in the index after the next successful periodic pass.
 
 #### Configuration
 
@@ -82,29 +82,21 @@ Discovery starts automatically for every root, outside MCP request handling. Unt
 
 Eligible regular files include extensionless and arbitrary-extension files. No background checksums, content reads, or JSON inventory writes occur. `no_media.json` excludes its directory and descendants; links/reparse points are never followed.
 
-#### Live change notifications
-
-For every root, the server subscribes to native recursive filesystem notifications (inotify on Linux, via `watchdog`). A created, modified, deleted, renamed or moved file or directory, or an added or removed `no_media.json`, is re-observed on the live filesystem after a short debounce (0.5 s, at most 2 s during a continuous burst). The index normally reflects such a change within a second or two, without waiting for the next reconciliation. Notifications are treated as hints only: confinement, link rejection and marker rules apply exactly as during discovery.
-
-`live_notifications: true` in status means the subscription was established, not that the operating system actually delivers events. Docker/WSL2 bind mounts of Windows drives and network shares typically deliver **no** events while reporting success; on such mounts the periodic reconciliation below is the only source of updates.
-
-If a subscription cannot be established (for example `fs.inotify.max_user_watches` is exhausted: one watch per directory), the root reports `live_notifications: false` with a `notifications_unavailable` error, and setup is retried once per reconciliation interval. Other roots are not affected. Raise the limit on the host if needed, for example `sysctl fs.inotify.max_user_watches=524288`; in containers this is a host-wide setting. If the kernel reports dropped notifications (queue overflow), the affected root is reconciled immediately.
-
 #### Periodic reconciliation
 
-Each root is fully traversed again once the interval has passed since the previous full cycle **ended**, so on a large library where one pass takes longer than the interval, passes do not run back to back. A notification overflow or an index failure after a rename or move requests a prompt pass that does not wait for the interval. Successful passes reflect stable external creates, edits, deletions, moves, directory renames and marker changes, including any that notifications missed. Paths are the identifiers: there are no stable file identities or operation-history guarantees.
+Each root is fully traversed again once the interval has passed since the previous full cycle **ended**, so on a large library where one pass takes longer than the interval, passes do not run back to back. An index failure after a rename or move requests a prompt pass that does not wait for the interval. Successful passes reflect stable external creates, edits, deletions, moves, directory renames and marker changes. The server does not subscribe to filesystem change events: they are unreliable on Docker/WSL2 bind mounts of Windows drives and network shares, so the periodic pass is the only source of external updates. Paths are the identifiers: there are no stable file identities or operation-history guarantees.
 
 One inaccessible, rejected, or disappearing path makes coverage degraded for its root. Observed additions/updates still publish, but records the pass did not see are removed only after a completely successful, uncancelled pass of that root. Previously indexed records therefore remain during incomplete observations. Unavailable roots retry independently without preventing other roots from reconciling.
 
 #### Rename and move
 
-Rename/move success waits for the index update: the source disappears and an eligible destination is indexed before the unchanged destination-path result is returned. Moves into marked subtrees remove the source without indexing the destination; moves out add it. Older overlapping scan or notification results cannot reverse an acknowledged update.
+Rename/move success waits for the index update: the source disappears and an eligible destination is indexed before the unchanged destination-path result is returned. Moves into marked subtrees remove the source without indexing the destination; moves out add it. Older overlapping scan results cannot reverse an acknowledged update.
 
 If the filesystem changes but the destination cannot be indexed, the tool raises an explicit error beginning **"Filesystem operation succeeded but indexing failed"**. The file remains at its actual destination, the index reports failure, and reconciliation retries indexing. **Do not blindly retry the filesystem operation**: inspect the destination and index status instead. The server never repeats or reverses the filesystem mutation automatically. Failed filesystem validation performs no index mutation.
 
 ### Index MCP tools
 
-`get_media_index_status(root_id)` returns a JSON object containing `root_id`, `record_count`, `revision`, `state`, `verified`, `live_notifications`, `last_successful_reconciliation_at` (UTC timestamp in this process, or `null`), and `errors`. Errors contain `root_id`, `relative_path`, `code`, and `message`; public diagnostics never contain configured absolute directories.
+`get_media_index_status(root_id)` returns a JSON object containing `root_id`, `record_count`, `revision`, `state`, `verified`, `last_successful_reconciliation_at` (UTC timestamp in this process, or `null`), and `errors`. Errors contain `root_id`, `relative_path`, `code`, and `message`; public diagnostics never contain configured absolute directories.
 
 | State | Meaning |
 | --- | --- |
@@ -114,7 +106,7 @@ If the filesystem changes but the destination cannot be indexed, the tool raises
 | `degraded` | Filesystem coverage was incomplete; prior records are retained. |
 | `error` | A mutation's index update, a reconciliation, or the worker failed. |
 
-`verified` is true only after a successful latest full observation in this process, never a real-time guarantee. It stays true while a later pass is `reconciling` and changes only when that pass ends, so clients deciding whether statistics are complete should read `verified` rather than compare `state` with `ready`. Restart resets everything: the index is empty, `verified` is false and the last reconciliation time is `null` until the first pass succeeds. Mutation errors remain visible until a successful reconciliation clears them; `notifications_unavailable` remains while notifications are inactive.
+`verified` is true only after a successful latest full observation in this process, never a real-time guarantee. It stays true while a later pass is `reconciling` and changes only when that pass ends, so clients deciding whether statistics are complete should read `verified` rather than compare `state` with `ready`. Restart resets everything: the index is empty, `verified` is false and the last reconciliation time is `null` until the first pass succeeds. Mutation errors remain visible until a successful reconciliation clears them.
 
 `get_media_stats(root_id)` summarizes one root from the in-memory index. It returns the same status fields plus `total` and `media` (file count and bytes; `media` covers every kind except `other`), `by_kind` (always `image`, `video`, `audio` and `other`), `by_extension` and `other_extensions`. For example, a ready root with two photos, one video and one sidecar looks like:
 
@@ -125,7 +117,6 @@ If the filesystem changes but the destination cannot be indexed, the tool raises
   "revision": 4,
   "state": "ready",
   "verified": true,
-  "live_notifications": true,
   "last_successful_reconciliation_at": "2026-01-01T00:00:00+00:00",
   "errors": [],
   "total": {"files": 4, "bytes": 135},
@@ -158,7 +149,7 @@ Classification only affects statistics; every eligible file is still indexed. `b
 
 Existing filesystem tools still validate live paths, rather than trusting cached records. Explicit checksums and JSON inventory creation are unchanged, and existing catalog JSON is not synchronized after mutations. Index exclusions do not prohibit rename or move operations within marked directories.
 
-The background worker exists only during the server lifespan. Shutdown cancels further passes, stops change notifications, rejects pending updates, and joins the notification observer and the worker off the event loop. Cancellation does not mark a pass complete. A blocked operating-system filesystem call must return before cooperative shutdown can finish. Operational logs go to stderr; stdout remains exclusively MCP protocol traffic.
+The background worker exists only during the server lifespan. Shutdown cancels further passes, rejects pending updates, and joins the worker off the event loop. Cancellation does not mark a pass complete. A blocked operating-system filesystem call must return before cooperative shutdown can finish. Operational logs go to stderr; stdout remains exclusively MCP protocol traffic.
 
 ### Rename candidates
 
@@ -188,7 +179,7 @@ A candidate whose capture month is not allowed in its folder gets no name. It is
 
 A file that already has a date prefix followed by a stem and an extension, whose prefix month is allowed, but whose name differs from its normalized name (spaces, an upper-case extension, mis-decoded letters, or a `-N` suffix that is no longer needed) is listed as a **format fix**. Its normalized name keeps the date from the prefix. No two format fixes or proposals in a folder get the same name. Format fixes come from paths alone, so they are counted in full and returned even when exiftool is unavailable.
 
-Files are examined in relative-path order, and each list holds the first 10 matching files. A list is marked truncated when an 11th file matches. Only format fixes report a total; for the other two lists reading stops once both are truncated, so the remaining candidates are not read. During a root's first computation, format fixes are returned at once and the other lists as they are found, with `state` `computing`. Lists are computed on a separate thread, never during directory traversal or notification handling. The first computation runs after a root's first successful pass in this process; after that, the lists are recomputed about 2 s after index changes settle (at most 10 s during a continuous burst). One persistent `exiftool -stay_open` process reads files in batches, and results are cached in memory by path, size and modification time, so unchanged files are not read again. Before each read, the path is checked like `get_file_info` (confinement, regular file, no links), and names containing line breaks are skipped.
+Files are examined in relative-path order, and each list holds the first 10 matching files. A list is marked truncated when an 11th file matches. Only format fixes report a total; for the other two lists reading stops once both are truncated, so the remaining candidates are not read. During a root's first computation, format fixes are returned at once and the other lists as they are found, with `state` `computing`. Lists are computed on a separate thread, never during directory traversal. The first computation runs after a root's first successful pass in this process; after that, the lists are recomputed about 2 s after each full pass or index change settles (at most 10 s during a continuous burst). One persistent `exiftool -stay_open` process reads files in batches, and results are cached in memory by path, size and modification time, so unchanged files are not read again. Before each read, the path is checked like `get_file_info` (confinement, regular file, no links), and names containing line breaks are skipped.
 
 `get_rename_candidates(root_id)` returns:
 

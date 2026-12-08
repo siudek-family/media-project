@@ -53,8 +53,6 @@ class RootView:
     verified: bool = False
     last_success: str | None = None
     errors: tuple[IndexDiagnostic, ...] = ()
-    notifications: bool = False
-    notification_error: IndexDiagnostic | None = None
     extensions: dict[str, ExtensionTotals] = field(default_factory=dict)
 
 
@@ -199,27 +197,16 @@ class IndexView:
             else:
                 root.state, root.verified, root.errors = "scanning", False, ()
 
-    def notifications(self, root_id: str, active: bool, error: IndexDiagnostic | None = None) -> None:
-        with self._lock:
-            root = self._root(root_id)
-            root.notifications, root.notification_error = active, error
-
-    def notifications_active(self, root_id: str) -> bool:
-        with self._lock:
-            return self._root(root_id).notifications
-
     @staticmethod
     def _status(root_id: str, root: RootView) -> dict[str, object]:
-        errors = root.errors if root.notification_error is None else (*root.errors, root.notification_error)
         return {
             "root_id": root_id,
             "record_count": len(root.records),
             "revision": root.revision,
             "state": root.state,
             "verified": root.verified,
-            "live_notifications": root.notifications,
             "last_successful_reconciliation_at": root.last_success,
-            "errors": [asdict(error) for error in errors],
+            "errors": [asdict(error) for error in root.errors],
         }
 
     def status(self, root_id: str) -> dict[str, object]:

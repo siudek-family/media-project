@@ -233,10 +233,6 @@ class MediaFileService:
             directory = directory.parent
         return FileMetadata(**self._file_record(path, path.relative_to(root)))
 
-    def resolve_index_root(self, root_id: str) -> Path:
-        """Return a validated root directory for internal watching, never a public tool result."""
-        return self._libraries.resolve(root_id)
-
     def walk_index(self, root_id: str, start: str = "") -> Generator[FileMetadata | IndexDiagnostic | None, None, None]:
         """Yield metadata, incomplete observations, and cooperative directory boundaries.
 

@@ -24,7 +24,6 @@ def test_new_root_is_scanning_unverified_and_empty() -> None:
         "revision": 0,
         "state": "scanning",
         "verified": False,
-        "live_notifications": False,
         "last_successful_reconciliation_at": None,
         "errors": [],
     }
@@ -118,21 +117,6 @@ def test_pass_in_error_state_keeps_the_error() -> None:
     status = view.status("family")
     assert (status["state"], status["verified"], status["last_successful_reconciliation_at"]) == ("error", False, "first")
     assert [error["code"] for error in status["errors"]] == ["mutation_failed"]
-
-
-def test_notification_state_survives_pass_transitions() -> None:
-    view = IndexView(["family"])
-    unavailable = IndexDiagnostic("family", ".", "notifications_unavailable", "Live change notifications are unavailable.")
-    view.notifications("family", False, unavailable)
-    view.activity("family", "ready", verified=True, timestamp="now")
-    status = view.status("family")
-    assert status["live_notifications"] is False
-    assert status["verified"] is True
-    assert [error["code"] for error in status["errors"]] == ["notifications_unavailable"]
-    view.notifications("family", True)
-    assert view.notifications_active("family")
-    assert view.status("family")["errors"] == []
-    assert view.stats("family")["live_notifications"] is True
 
 
 def test_extension_totals_follow_add_resize_rename_and_removal() -> None:

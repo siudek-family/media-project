@@ -23,12 +23,21 @@ def anyio_backend() -> str:
 
 def run_child(config_path: Path, control: Path) -> None:
     from media_server import server
+    from media_server.rename_candidates import CandidateWorker
+
+    # Every full pass marks candidates for recomputation; a short debounce lets them settle between the tests' short passes.
+    original_init = CandidateWorker.__init__
+
+    def fast_debounce(self, view, dates, *args) -> None:
+        original_init(self, view, dates, 0.05, 0.2)
+
+    CandidateWorker.__init__ = fast_debounce  # type: ignore[method-assign]
 
     service = load_media_service(config_path)
     original_walk = service.walk_index
 
     def controlled_walk(root_id: str, start: str = ""):
-        if not start:  # Pause full passes only; notification-driven subtree walks run freely.
+        if not start:  # Pause full passes only.
             (control / "paused").write_text("scanning")
             while not (control / "release").exists():
                 if server.media_index is not None and server.media_index._stop.is_set():
@@ -40,8 +49,8 @@ def run_child(config_path: Path, control: Path) -> None:
     server.media_service = service
     server.mcp.run()
     assert server.media_index is None and server.rename_candidates is None
-    assert not any(thread.name in ("media-index", "media-index-watcher", "rename-candidates") for thread in threading.enumerate())
-    (control / "stopped").write_text("worker and watcher joined")
+    assert not any(thread.name in ("media-index", "rename-candidates") for thread in threading.enumerate())
+    (control / "stopped").write_text("worker joined")
 
 
 async def call_json(session: ClientSession, name: str, **arguments) -> dict:
@@ -74,7 +83,7 @@ async def extension_counts(session: ClientSession) -> dict[str, tuple[int, int]]
 
 
 @pytest.mark.anyio
-async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path) -> None:
+async def test_stdio_discovery_reconciliation_restart_and_cleanup(tmp_path: Path) -> None:
     root, catalog = tmp_path / "media", tmp_path / "catalog"
     root.mkdir()
     catalog.mkdir()
@@ -82,9 +91,9 @@ async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path)
     (root / "nested").mkdir()
     (root / "nested" / "b.mp4").write_bytes(b"x")
     config_path = tmp_path / "config.json"
-    # A one-hour interval: after the initial pass, changes can only arrive through notifications.
+    # A short interval: after the initial pass, external changes arrive with the next periodic pass.
     config_path.write_text(
-        json.dumps({"media_roots": {"family": str(root)}, "catalog_root": str(catalog), "index": {"reconcile_interval_seconds": 3600}})
+        json.dumps({"media_roots": {"family": str(root)}, "catalog_root": str(catalog), "index": {"reconcile_interval_seconds": 0.2}})
     )
     for restart in (False, True):
         control = tmp_path / ("restart" if restart else "initial")
@@ -104,7 +113,6 @@ async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path)
                     assert status["state"] == "scanning"
                     assert status["verified"] is False
                     assert status["last_successful_reconciliation_at"] is None
-                    assert status["live_notifications"] is True
                     started = await call_json(session, "get_media_stats", root_id="family")
                     assert started["record_count"] == started["total"]["files"] == 0
                     (control / "release").write_text("continue")
@@ -127,10 +135,10 @@ async def test_stdio_discovery_notifications_restart_and_cleanup(tmp_path: Path)
                             await asyncio.sleep(0.01)
                         assert (await call_json(session, "get_media_index_status", root_id="family"))[
                             "last_successful_reconciliation_at"
-                        ] == status["last_successful_reconciliation_at"]
+                        ] != status["last_successful_reconciliation_at"]
                     tools = await session.list_tools()
                     assert len(tools.tools) == 9
-            assert (control / "stopped").read_text() == "worker and watcher joined"
+            assert (control / "stopped").read_text() == "worker joined"
             error_log.seek(0)
             assert "Traceback" not in error_log.read()
         assert sorted(path.name for path in tmp_path.iterdir() if path.name not in ("initial", "restart")) == [
@@ -156,7 +164,7 @@ async def wait_candidates(session: ClientSession, predicate) -> dict:
 
 @pytest.mark.anyio
 @requires_exiftool
-async def test_stdio_rename_candidates_follow_notifications_and_renames(tmp_path: Path) -> None:
+async def test_stdio_rename_candidates_follow_reconciliation_and_renames(tmp_path: Path) -> None:
     from datetime import datetime
 
     root, catalog, control = tmp_path / "media", tmp_path / "catalog", tmp_path / "control"
@@ -173,7 +181,7 @@ async def test_stdio_rename_candidates_follow_notifications_and_renames(tmp_path
             {
                 "media_roots": {"family": str(root)},
                 "catalog_root": str(catalog),
-                "index": {"reconcile_interval_seconds": 3600},
+                "index": {"reconcile_interval_seconds": 1},
                 "timezone": "Europe/Warsaw",
             }
         )
@@ -193,7 +201,7 @@ async def test_stdio_rename_candidates_follow_notifications_and_renames(tmp_path
                 ]
                 misplaced = [(item["relative_path"], item["expected_folder"]) for item in first["misplaced"]]
                 assert misplaced == [("2020/05/IMG_9.png", "2019/03")]
-                # A video added outside MCP arrives through a notification; its UTC time is converted to Warsaw time.
+                # A video added outside MCP arrives with the next periodic pass; its UTC time is converted to Warsaw time.
                 write_mp4(month / "clip.MP4", datetime(2020, 5, 12, 12, 0, 0), None)
                 added = await wait_candidates(session, lambda response: len(response["rename_candidates"]) == 2)
                 assert added["rename_candidates"][1]["proposed_name"] == "20200512-140000.clip.mp4"
@@ -206,7 +214,7 @@ async def test_stdio_rename_candidates_follow_notifications_and_renames(tmp_path
                 after = await wait_candidates(session, lambda response: len(response["rename_candidates"]) == 1)
                 assert [item["relative_path"] for item in after["rename_candidates"]] == ["2020/05/clip.MP4"]
                 assert str(tmp_path) not in json.dumps(after)
-        assert (control / "stopped").read_text() == "worker and watcher joined"
+        assert (control / "stopped").read_text() == "worker joined"
         error_log.seek(0)
         assert "Traceback" not in error_log.read()
 

@@ -45,8 +45,7 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
     reader = CaptureDateReader(service, exiftool, service.timezone)
     candidates = CandidateWorker(coordinator.view, reader)
     try:
-        # Shielded so that cancellation (shutdown, Ctrl+C) cannot abandon a half-started or half-stopped worker
-        # or leave its change-notification observer running.
+        # Shielded so that cancellation (shutdown, Ctrl+C) cannot abandon a half-started or half-stopped worker.
         with anyio.CancelScope(shield=True):
             candidates.start()
             await asyncio.to_thread(coordinator.start)
