@@ -1,74 +1,59 @@
-"""What the server knows about the files and directories of each root, and the rules for changing that knowledge.
-
-`RootKnowledge` is the aggregate of one root: it performs no I/O, reads no clock and starts no threads. It receives
-messages (facts observed by the reconciler and commands) and answers with the knowledge events they cause; `_decide()`
-chooses the events from the current state and `_evolve()`, the only code that changes state, applies them.
-`KnowledgeBase` holds the knowledge of every root behind one lock and serves queries to any thread.
-"""
+"""`RootKnowledge`, the aggregate of one root: it performs no I/O, reads no clock and starts no threads. It receives
+messages and answers with the knowledge events they cause; `_decide()` chooses the events from the current state and
+`_evolve()`, the only code that changes state, applies them."""
 
 from __future__ import annotations
 
 import bisect
-import threading
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
-from media_server.errors import MediaConfigurationError
-from media_server.media_index import (
-    DirectoryListing,
-    DirectoryMetadata,
-    ExcludedDirectory,
-    FileMetadata,
-    MediaIndexDiagnostic,
-    MediaIndexState,
-    summarize_extensions,
+from media_server.knowledge.events import (
+    DirectoriesForgotten,
+    DirectoriesRecorded,
+    ErrorsAbsorbed,
+    FilesForgotten,
+    FilesLearned,
+    FilesUpdated,
+    FullPassEnded,
+    KnowledgeEvent,
+    LightDiagnosticsNoted,
+    LightPassClosed,
+    LightPassOpened,
+    MutationFailureMarked,
+    PassOpened,
+    PassSucceeded,
+    PathsProtected,
+    ProtectionsForgotten,
+    ReconciliationNeeded,
+    RevisionAdvanced,
+    StateChanged,
+    UnknownDirectoriesFound,
 )
+from media_server.knowledge.messages import (
+    AcknowledgeMutation,
+    DirectoriesObserved,
+    DirectoriesObservedAbsent,
+    DirectoryListed,
+    DirectoryUnobservable,
+    FilesObserved,
+    ForgetProtections,
+    KnowledgeMessage,
+    LightPassEnded,
+    LightPassStarted,
+    MutationNotIndexed,
+    PassCancelled,
+    PassCompleted,
+    PassFailed,
+    PassIncomplete,
+    PassStarted,
+    PathsObservedAbsent,
+    SubtreeWalked,
+    WorkerFailed,
+)
+from media_server.knowledge.states import ERROR_LIMIT, Degraded, Error, Ready, Reconciling, RootState, Scanning, state_errors, state_json
+from media_server.media_index import DirectoryListing, DirectoryMetadata, ExcludedDirectory, FileMetadata, MediaIndexDiagnostic
 from media_server.media_kinds import extension_of
-
-ERROR_LIMIT = 101
-
-
-# Root state: one class per state, each carrying only what is valid in it. Times are UTC ISO 8601 strings:
-# `verified_at` is when the full pass that verifies the root ended, `lists_checked_at` when a full or light pass last
-# confirmed the directory listings.
-@dataclass(frozen=True)
-class Scanning:
-    """A full pass is running and no earlier full pass verified the root."""
-
-
-@dataclass(frozen=True)
-class Reconciling:
-    """A full pass is rechecking a root whose previous full pass succeeded; the root stays verified."""
-
-    verified_at: str
-    lists_checked_at: str
-
-
-@dataclass(frozen=True)
-class Ready:
-    """The latest full pass succeeded."""
-
-    verified_at: str
-    lists_checked_at: str
-
-
-@dataclass(frozen=True)
-class Degraded:
-    """The latest full pass was incomplete or cancelled; known records are kept."""
-
-    lists_checked_at: str
-    errors: tuple[MediaIndexDiagnostic, ...]
-
-
-@dataclass(frozen=True)
-class Error:
-    """A mutation's index update, a full pass or the worker failed."""
-
-    errors: tuple[MediaIndexDiagnostic, ...]
-
-
-type RootState = Scanning | Reconciling | Ready | Degraded | Error
 
 
 @dataclass(frozen=True)
@@ -79,343 +64,7 @@ class DirectoryKnowledge:
     excluded: bool
 
 
-# Facts reported by the reconciler; `as_of` is the token answered when the pass that produced them opened.
-@dataclass(frozen=True)
-class PassStarted:
-    """A full pass begins."""
-
-
-@dataclass(frozen=True)
-class FilesObserved:
-    records: tuple[FileMetadata, ...]
-    as_of: int
-
-
-@dataclass(frozen=True)
-class DirectoriesObserved:
-    directories: tuple[DirectoryMetadata, ...]
-    as_of: int
-
-
-@dataclass(frozen=True)
-class PathsObservedAbsent:
-    """Known files a complete full pass did not see."""
-
-    paths: tuple[str, ...]
-    as_of: int
-
-
-@dataclass(frozen=True)
-class DirectoriesObservedAbsent:
-    """Known directories a complete full pass did not see."""
-
-    paths: tuple[str, ...]
-    as_of: int
-
-
-@dataclass(frozen=True)
-class PassCompleted:
-    as_of: int
-    timestamp: str
-
-
-@dataclass(frozen=True)
-class PassIncomplete:
-    as_of: int
-    diagnostics: tuple[MediaIndexDiagnostic, ...]
-    timestamp: str
-
-
-@dataclass(frozen=True)
-class PassCancelled:
-    diagnostic: MediaIndexDiagnostic
-    timestamp: str
-
-
-@dataclass(frozen=True)
-class PassFailed:
-    diagnostic: MediaIndexDiagnostic
-
-
-@dataclass(frozen=True)
-class WorkerFailed:
-    diagnostic: MediaIndexDiagnostic
-
-
-@dataclass(frozen=True)
-class LightPassStarted:
-    """A light pass begins."""
-
-
-@dataclass(frozen=True)
-class DirectoryListed:
-    """A light pass listed a known directory whose time changed."""
-
-    listing: DirectoryListing | ExcludedDirectory
-    as_of: int
-
-
-@dataclass(frozen=True)
-class DirectoryUnobservable:
-    """A light pass could not check or list a known directory."""
-
-    diagnostic: MediaIndexDiagnostic
-    as_of: int
-
-
-@dataclass(frozen=True)
-class SubtreeWalked:
-    """A light pass walked a newly found directory; what it saw was already reported as observations."""
-
-    path: str
-    seen_files: frozenset[str]
-    seen_directories: frozenset[str]
-    diagnostics: tuple[MediaIndexDiagnostic, ...]
-    as_of: int
-
-
-@dataclass(frozen=True)
-class LightPassEnded:
-    as_of: int
-    timestamp: str
-
-
-# Commands.
-@dataclass(frozen=True)
-class AcknowledgeMutation:
-    """A rename or move succeeded on the filesystem; `record` is the observed destination, absent when it is not eligible."""
-
-    source: str
-    destination: str
-    record: FileMetadata | None
-
-
-@dataclass(frozen=True)
-class MutationNotIndexed:
-    """A rename or move succeeded on the filesystem, but its destination could not be observed."""
-
-    source: str
-    destination: str
-    diagnostic: MediaIndexDiagnostic
-
-
-@dataclass(frozen=True)
-class ForgetProtections:
-    """The root's pass has ended, however it ended: no older observation is in flight any more."""
-
-
-type KnowledgeMessage = (
-    PassStarted
-    | FilesObserved
-    | DirectoriesObserved
-    | PathsObservedAbsent
-    | DirectoriesObservedAbsent
-    | PassCompleted
-    | PassIncomplete
-    | PassCancelled
-    | PassFailed
-    | WorkerFailed
-    | LightPassStarted
-    | DirectoryListed
-    | DirectoryUnobservable
-    | SubtreeWalked
-    | LightPassEnded
-    | AcknowledgeMutation
-    | MutationNotIndexed
-    | ForgetProtections
-)
-
-
-# Knowledge events.
-@dataclass(frozen=True)
-class FilesLearned:
-    records: tuple[FileMetadata, ...]
-
-
-@dataclass(frozen=True)
-class FilesUpdated:
-    records: tuple[FileMetadata, ...]
-
-
-@dataclass(frozen=True)
-class FilesForgotten:
-    paths: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class RevisionAdvanced:
-    pass
-
-
-@dataclass(frozen=True)
-class DirectoriesRecorded:
-    directories: tuple[DirectoryMetadata, ...]
-
-
-@dataclass(frozen=True)
-class DirectoriesForgotten:
-    paths: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class UnknownDirectoriesFound:
-    """Subdirectories a light pass listing found that the root does not know yet; the reconciler walks them."""
-
-    paths: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class PassOpened:
-    """A full pass began; observations it reports carry `as_of`."""
-
-    as_of: int
-    state: RootState
-
-
-@dataclass(frozen=True)
-class LightPassOpened:
-    """A light pass began; observations it reports carry `as_of`."""
-
-    as_of: int
-
-
-@dataclass(frozen=True)
-class StateChanged:
-    state: RootState
-
-
-@dataclass(frozen=True)
-class FullPassEnded:
-    """A full pass ended with an outcome: light passes may run and light-pass diagnostics are cleared."""
-
-
-@dataclass(frozen=True)
-class PassSucceeded:
-    timestamp: str
-
-
-@dataclass(frozen=True)
-class ErrorsAbsorbed:
-    """An error state stays and keeps the errors of a pass that did not succeed, up to ERROR_LIMIT."""
-
-    errors: tuple[MediaIndexDiagnostic, ...]
-
-
-@dataclass(frozen=True)
-class LightDiagnosticsNoted:
-    diagnostics: tuple[MediaIndexDiagnostic, ...]
-
-
-@dataclass(frozen=True)
-class LightPassClosed:
-    """The light pass's diagnostics replace the previous ones and the listing time advances."""
-
-    timestamp: str
-
-
-@dataclass(frozen=True)
-class PathsProtected:
-    """Older observations must not override these paths; each protection takes the next epoch."""
-
-    paths: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class MutationFailureMarked:
-    pass
-
-
-@dataclass(frozen=True)
-class ProtectionsForgotten:
-    pass
-
-
-@dataclass(frozen=True)
-class ReconciliationNeeded:
-    pass
-
-
-type KnowledgeEvent = (
-    FilesLearned
-    | FilesUpdated
-    | FilesForgotten
-    | RevisionAdvanced
-    | DirectoriesRecorded
-    | DirectoriesForgotten
-    | UnknownDirectoriesFound
-    | PassOpened
-    | LightPassOpened
-    | StateChanged
-    | FullPassEnded
-    | PassSucceeded
-    | ErrorsAbsorbed
-    | LightDiagnosticsNoted
-    | LightPassClosed
-    | PathsProtected
-    | MutationFailureMarked
-    | ProtectionsForgotten
-    | ReconciliationNeeded
-)
-
-
-def notifies_listeners(event: KnowledgeEvent) -> bool:
-    """Listeners hear about content changes and full pass outcomes, not about pass starts, light pass bookkeeping or
-    an error absorbing a pass."""
-    match event:
-        case FilesLearned() | FilesUpdated() | FilesForgotten() | RevisionAdvanced() | StateChanged() | PassSucceeded():
-            return True
-        case (
-            DirectoriesRecorded()
-            | DirectoriesForgotten()
-            | UnknownDirectoriesFound()
-            | PassOpened()
-            | LightPassOpened()
-            | FullPassEnded()
-            | ErrorsAbsorbed()
-            | LightDiagnosticsNoted()
-            | LightPassClosed()
-            | PathsProtected()
-            | MutationFailureMarked()
-            | ProtectionsForgotten()
-            | ReconciliationNeeded()
-        ):
-            return False
-
-
-def state_name(state: RootState) -> MediaIndexState:
-    match state:
-        case Scanning():
-            return "scanning"
-        case Reconciling():
-            return "reconciling"
-        case Ready():
-            return "ready"
-        case Degraded():
-            return "degraded"
-        case Error():
-            return "error"
-
-
-def state_json(state: RootState) -> dict[str, str]:
-    """The state as `{"name": ..., ...fields}`; fields not valid in a state are absent, never null."""
-    match state:
-        case Scanning() | Error():
-            return {"name": state_name(state)}
-        case Reconciling(verified_at, lists_checked_at) | Ready(verified_at, lists_checked_at):
-            return {"name": state_name(state), "verified_at": verified_at, "lists_checked_at": lists_checked_at}
-        case Degraded(lists_checked_at):
-            return {"name": state_name(state), "lists_checked_at": lists_checked_at}
-
-
-def _errors(state: RootState) -> tuple[MediaIndexDiagnostic, ...]:
-    match state:
-        case Scanning() | Reconciling() | Ready():
-            return ()
-        case Degraded(_, errors) | Error(errors):
-            return errors
-
-
-def _prefix_bounds(keys: list[str], prefix: str) -> tuple[int, int]:
+def prefix_bounds(keys: list[str], prefix: str) -> tuple[int, int]:
     """Index range of keys strictly below the relative directory prefix ('' means the whole root)."""
     if not prefix:
         return 0, len(keys)
@@ -587,7 +236,7 @@ class RootKnowledge:
         return [*self._content((), removed), *([DirectoriesForgotten(directories)] if directories else [])]
 
     def _file_paths_below(self, directory: str) -> list[str]:
-        start, end = _prefix_bounds(self.keys, directory)
+        start, end = prefix_bounds(self.keys, directory)
         return self.keys[start:end]
 
     def _unprotected_records(self, records: tuple[FileMetadata, ...], as_of: int) -> tuple[FileMetadata, ...]:
@@ -668,7 +317,7 @@ class RootKnowledge:
                 self.state = Ready(timestamp, timestamp)
                 self.mutation_failure = 0
             case ErrorsAbsorbed(errors):
-                self.state = Error((*_errors(self.state), *errors)[:ERROR_LIMIT])
+                self.state = Error((*state_errors(self.state), *errors)[:ERROR_LIMIT])
             case LightDiagnosticsNoted(diagnostics):
                 self.pending_light_errors = (*self.pending_light_errors, *diagnostics)[:ERROR_LIMIT]
             case LightPassClosed(timestamp):
@@ -721,90 +370,8 @@ class RootKnowledge:
             "record_count": len(self.records),
             "revision": self.revision,
             "state": state_json(self.state),
-            "errors": [asdict(error) for error in (*_errors(self.state), *self.light_errors)],
+            "errors": [asdict(error) for error in (*state_errors(self.state), *self.light_errors)],
         }
 
     def extension_totals(self) -> list[tuple[str, int, int]]:
         return [(extension, totals.files, totals.bytes) for extension, totals in self.extensions.items()]
-
-
-class KnowledgeBase:
-    """The knowledge of every root. Changed only by the reconciler thread through `dispatch`; queried from any thread."""
-
-    def __init__(self, root_ids: list[str]) -> None:
-        self._roots = {root_id: RootKnowledge(root_id) for root_id in root_ids}
-        self._lock = threading.Lock()
-        self._listeners: list[Callable[[str], None]] = []
-
-    def subscribe(self, listener: Callable[[str], None]) -> None:
-        """Call listener(root_id), outside the lock, after a root's records change or a full pass ends."""
-        self._listeners.append(listener)
-
-    def _root(self, root_id: str) -> RootKnowledge:
-        if root_id not in self._roots:
-            raise MediaConfigurationError(f"Unknown media root: {root_id}")
-        return self._roots[root_id]
-
-    def dispatch(self, root_id: str, message: KnowledgeMessage) -> list[KnowledgeEvent]:
-        with self._lock:
-            events = self._root(root_id).handle(message)
-        if any(notifies_listeners(event) for event in events):
-            for listener in self._listeners:
-                listener(root_id)
-        return events
-
-    def paths(self, root_id: str, prefix: str = "") -> list[str]:
-        """Snapshot of known relative file paths, optionally only those below a directory prefix."""
-        with self._lock:
-            return self._root(root_id).paths(prefix)
-
-    def snapshot_paths(self, root_id: str) -> tuple[int, list[str]]:
-        """The revision and the sorted known paths of a root, taken together."""
-        with self._lock:
-            root = self._root(root_id)
-            return root.revision, list(root.keys)
-
-    def record(self, root_id: str, path: str) -> FileMetadata | None:
-        """Known record at a relative path, or None; internal accessor, not exposed as a tool."""
-        with self._lock:
-            return self._root(root_id).records.get(path)
-
-    def has_descendants(self, root_id: str, prefix: str) -> bool:
-        with self._lock:
-            start, end = _prefix_bounds(self._root(root_id).keys, prefix)
-            return start < end
-
-    def directory_paths(self, root_id: str) -> list[str]:
-        """Known directories, sorted so that every parent comes before its children."""
-        with self._lock:
-            return sorted(self._root(root_id).directories)
-
-    def directory(self, root_id: str, path: str) -> DirectoryKnowledge | None:
-        """What is known about a directory, or None when it is not known."""
-        with self._lock:
-            return self._root(root_id).directories.get(path)
-
-    def full_pass_ended(self, root_id: str) -> bool:
-        """Whether a full pass of the root has ended with an outcome in this process."""
-        with self._lock:
-            return self._root(root_id).full_pass_ended
-
-    def light_pass_allowed(self, root_id: str) -> bool:
-        with self._lock:
-            return self._root(root_id).light_pass_allowed()
-
-    def state(self, root_id: str) -> RootState:
-        with self._lock:
-            return self._root(root_id).state
-
-    def status(self, root_id: str) -> dict[str, object]:
-        with self._lock:
-            return self._root(root_id).status()
-
-    def stats(self, root_id: str) -> dict[str, object]:
-        """Status fields plus collection statistics; the lock is held only to copy per-extension totals."""
-        with self._lock:
-            root = self._root(root_id)
-            status = root.status()
-            extensions = root.extension_totals()
-        return {**status, **summarize_extensions(extensions)}
