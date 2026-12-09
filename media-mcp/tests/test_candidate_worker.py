@@ -57,11 +57,11 @@ def setup(tmp_path: Path):
 
 def _add(root: Path, view: KnowledgeBase, relative: str) -> None:
     (root / relative).write_bytes(b"x")
-    view.dispatch("family", FilesObserved((FileMetadata(Path(relative).name, relative, 1, "t"),), 0))
+    view.handle("family", FilesObserved((FileMetadata(Path(relative).name, relative, 1, "t"),), 0))
 
 
 def _verify(view: KnowledgeBase) -> None:
-    view.dispatch("family", PassCompleted(0, "2026-12-06T00:00:00+00:00"))
+    view.handle("family", PassCompleted(0, "2026-12-06T00:00:00+00:00"))
 
 
 def test_lists_wait_for_first_verified_pass_then_appear(setup) -> None:
@@ -106,7 +106,7 @@ def test_published_change_triggers_recompute_and_reads_only_new_files(setup) -> 
     _until(lambda: worker.candidates("family")["current"])
     assert [item["relative_path"] for item in worker.candidates("family")["rename_candidates"]] == ["2020/05/a.jpg", "2020/05/b.jpg"]
     assert reader.reads == ["a.jpg", "b.jpg"]
-    view.dispatch("family", PathsObservedAbsent(("2020/05/a.jpg",), 0))
+    view.handle("family", PathsObservedAbsent(("2020/05/a.jpg",), 0))
     _until(lambda: worker.candidates("family")["current"])
     assert [item["relative_path"] for item in worker.candidates("family")["rename_candidates"]] == ["2020/05/b.jpg"]
 

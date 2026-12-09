@@ -202,7 +202,7 @@ class MediaIndexReconciler:
 
     def _dispatch(self, root_id: str, message: k.KnowledgeMessage) -> list[k.KnowledgeEvent]:
         """Hand a fact or command to the knowledge and react to what it decided."""
-        events = self.view.dispatch(root_id, message)
+        events = self.view.handle(root_id, message)
         for event in events:
             match event:
                 case k.ReconciliationNeeded():

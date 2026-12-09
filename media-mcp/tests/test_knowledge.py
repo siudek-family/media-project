@@ -119,29 +119,29 @@ def test_revision_changes_only_with_content() -> None:
 def test_prefix_snapshots_include_only_descendants() -> None:
     names = ["a", "a/b", "a/b/c", "a/b/d/e", "a/b-c", "a/b0", "a/bc", "z"]
     base = KnowledgeBase(["family"])
-    base.dispatch("family", observed(*(metadata(name) for name in names)))
+    base.handle("family", observed(*(metadata(name) for name in names)))
     assert base.paths("family") == sorted(names)
     assert base.paths("family", "a/b") == ["a/b/c", "a/b/d/e"]
     assert base.paths("family", "a") == ["a/b", "a/b-c", "a/b/c", "a/b/d/e", "a/b0", "a/bc"]
     assert base.has_descendants("family", "a/b")
     assert not base.has_descendants("family", "a/b/c")
     snapshot = base.paths("family")
-    base.dispatch("family", absent("z"))
+    base.handle("family", absent("z"))
     assert "z" in snapshot
 
 
 def test_extension_totals_follow_add_resize_rename_and_removal() -> None:
     base = KnowledgeBase(["family"])
-    base.dispatch("family", observed(metadata("a/one.JPG", 10), metadata("two.jpg", 20)))
+    base.handle("family", observed(metadata("a/one.JPG", 10), metadata("two.jpg", 20)))
     assert extension_counts(base) == {".jpg": (2, 30)}
-    base.dispatch("family", observed(metadata("two.jpg", 25)))
+    base.handle("family", observed(metadata("two.jpg", 25)))
     assert extension_counts(base) == {".jpg": (2, 35)}
-    base.dispatch("family", AcknowledgeMutation("two.jpg", "two.mp4", metadata("two.mp4", 25)))
-    base.dispatch("family", ForgetProtections())
+    base.handle("family", AcknowledgeMutation("two.jpg", "two.mp4", metadata("two.mp4", 25)))
+    base.handle("family", ForgetProtections())
     assert extension_counts(base) == {".jpg": (1, 10), ".mp4": (1, 25)}
-    base.dispatch("family", absent("a/one.JPG"))
+    base.handle("family", absent("a/one.JPG"))
     assert extension_counts(base) == {".mp4": (1, 25)}
-    base.dispatch("family", absent("two.mp4"))
+    base.handle("family", absent("two.mp4"))
     assert base.stats("family")["by_extension"] == []
 
 
@@ -159,9 +159,9 @@ def test_stats_match_recomputation_after_random_changes() -> None:
     for _ in range(500):
         if generator.random() < 0.6:
             batch = tuple(metadata(generator.choice(names), generator.randrange(1000)) for _ in range(generator.randrange(1, 4)))
-            base.dispatch("family", observed(*batch))
+            base.handle("family", observed(*batch))
         else:
-            base.dispatch("family", absent(*generator.sample(names, generator.randrange(1, 4))))
+            base.handle("family", absent(*generator.sample(names, generator.randrange(1, 4))))
         expected: dict[str, list[int]] = {}
         for path in base.paths("family"):
             record = base.record("family", path)
@@ -228,12 +228,12 @@ def test_protections_are_dropped_when_the_pass_ends() -> None:
 
 def test_each_root_counts_its_own_epochs_and_protections() -> None:
     base = KnowledgeBase(["one", "two"])
-    base.dispatch("two", PassStarted())
-    base.dispatch("one", AcknowledgeMutation("a", "b", metadata("b")))
-    base.dispatch("two", ForgetProtections())
-    events = base.dispatch("one", PassStarted())
+    base.handle("two", PassStarted())
+    base.handle("one", AcknowledgeMutation("a", "b", metadata("b")))
+    base.handle("two", ForgetProtections())
+    events = base.handle("one", PassStarted())
     assert isinstance(events[0], PassOpened) and events[0].as_of == 2
-    assert base.dispatch("one", observed(metadata("a"), as_of=0)) == []
+    assert base.handle("one", observed(metadata("a"), as_of=0)) == []
     assert base.paths("one") == ["b"]
 
 
@@ -417,25 +417,25 @@ def test_new_root_is_scanning_and_empty() -> None:
     with pytest.raises(MediaConfigurationError, match="Unknown media root"):
         base.status("other")
     with pytest.raises(MediaConfigurationError, match="Unknown media root"):
-        base.dispatch("other", PassStarted())
+        base.handle("other", PassStarted())
 
 
 def test_record_accessor_and_status_states() -> None:
     base = KnowledgeBase(["family"])
-    base.dispatch("family", observed(metadata("z"), metadata("a")))
+    base.handle("family", observed(metadata("z"), metadata("a")))
     assert base.record("family", "a") == metadata("a")
     assert base.record("family", "missing") is None
     with pytest.raises(MediaConfigurationError, match="Unknown media root"):
         base.record("other", "a")
-    base.dispatch("family", PassFailed(diagnostic("reconciliation_failed")))
-    base.dispatch("family", PassStarted())
-    base.dispatch("family", PassIncomplete(0, (), "t1"))
+    base.handle("family", PassFailed(diagnostic("reconciliation_failed")))
+    base.handle("family", PassStarted())
+    base.handle("family", PassIncomplete(0, (), "t1"))
     assert base.status("family")["state"] == {"name": "error"}
     assert base.status("family")["errors"][0]["code"] == "reconciliation_failed"
-    base.dispatch("family", PassCompleted(0, "recovered"))
+    base.handle("family", PassCompleted(0, "recovered"))
     status = base.status("family")
     assert (status["state"], status["errors"]) == ({"name": "ready", "verified_at": "recovered", "lists_checked_at": "recovered"}, [])
-    base.dispatch("family", PassIncomplete(0, (), "later"))
+    base.handle("family", PassIncomplete(0, (), "later"))
     assert base.status("family")["state"] == {"name": "degraded", "lists_checked_at": "later"}
 
 
@@ -535,8 +535,8 @@ def _values(value: object) -> list[object]:
 def test_no_status_value_is_null(history: tuple[KnowledgeMessage, ...]) -> None:
     base = KnowledgeBase(["family"])
     for message in history:
-        base.dispatch("family", message)
-    base.dispatch("family", observed(metadata("a.jpg")))
+        base.handle("family", message)
+    base.handle("family", observed(metadata("a.jpg")))
     for response in (base.status("family"), base.stats("family")):
         assert None not in _values(response)
         assert "verified" not in response and "last_successful_reconciliation_at" not in response
@@ -547,8 +547,8 @@ def test_no_status_value_is_null(history: tuple[KnowledgeMessage, ...]) -> None:
 
 def test_stats_of_a_verified_root() -> None:
     base = KnowledgeBase(["family"])
-    base.dispatch("family", observed(metadata("a.jpg", 10), metadata("b.jpg", 20), metadata("c.mp4", 100), metadata("d.json", 5)))
-    base.dispatch("family", PassCompleted(0, "now"))
+    base.handle("family", observed(metadata("a.jpg", 10), metadata("b.jpg", 20), metadata("c.mp4", 100), metadata("d.json", 5)))
+    base.handle("family", PassCompleted(0, "now"))
     stats = base.stats("family")
     assert stats == {
         **base.status("family"),
@@ -576,7 +576,7 @@ def test_stats_while_scanning_and_for_unknown_root() -> None:
     assert empty["state"] == {"name": "scanning"}
     assert empty["total"] == {"files": 0, "bytes": 0}
     assert all(totals == {"files": 0, "bytes": 0} for totals in empty["by_kind"].values())
-    base.dispatch("family", observed(metadata("README", 3), metadata(".DS_Store", 4)))
+    base.handle("family", observed(metadata("README", 3), metadata(".DS_Store", 4)))
     partial = base.stats("family")
     assert (partial["state"], partial["record_count"]) == ({"name": "scanning"}, 2)
     assert partial["by_extension"] == [{"extension": "", "kind": "other", "files": 2, "bytes": 7}]
@@ -588,7 +588,7 @@ def test_stats_while_scanning_and_for_unknown_root() -> None:
 def test_per_extension_breakdown_is_capped_with_a_remainder() -> None:
     base = KnowledgeBase(["family"])
     # Extension .e00 has 60 files, .e01 has 59, ... .e59 has 1, so the order is fully determined by file count.
-    base.dispatch("family", observed(*(metadata(f"{n}-{i}.e{n:02d}", 2) for n in range(60) for i in range(60 - n))))
+    base.handle("family", observed(*(metadata(f"{n}-{i}.e{n:02d}", 2) for n in range(60) for i in range(60 - n))))
     stats = base.stats("family")
     assert [item["extension"] for item in stats["by_extension"]] == [f".e{n:02d}" for n in range(50)]
     rest = sum(60 - n for n in range(50, 60))
@@ -598,13 +598,13 @@ def test_per_extension_breakdown_is_capped_with_a_remainder() -> None:
 
 def test_ties_are_ordered_by_extension() -> None:
     base = KnowledgeBase(["family"])
-    base.dispatch("family", observed(metadata("b.png"), metadata("a.gif"), metadata("c")))
+    base.handle("family", observed(metadata("b.png"), metadata("a.gif"), metadata("c")))
     assert [item["extension"] for item in base.stats("family")["by_extension"]] == ["", ".gif", ".png"]
 
 
 def test_directory_queries_list_parents_before_children() -> None:
     base = KnowledgeBase(["family"])
-    base.dispatch("family", directories("a/b", "", "a-b", "a"))
+    base.handle("family", directories("a/b", "", "a-b", "a"))
     assert base.directory_paths("family") == ["", "a", "a-b", "a/b"]
     assert base.directory("family", "a") == DirectoryKnowledge(1, False)
     assert base.directory("family", "missing") is None
@@ -645,10 +645,10 @@ def test_listeners_hear_content_changes_and_full_pass_outcomes(
 ) -> None:
     base = KnowledgeBase(["family"])
     for earlier in history:
-        base.dispatch("family", earlier)
+        base.handle("family", earlier)
     calls: list[str] = []
     base.subscribe(calls.append)
-    base.dispatch("family", message)
+    base.handle("family", message)
     assert calls == (["family"] if notified else [])
 
 
@@ -666,6 +666,6 @@ def test_readme_examples_match_status_responses() -> None:
     assert examples == produced
     base = KnowledgeBase(["family"])
     for record in (metadata("a.jpg", 10), metadata("b.jpg", 20), metadata("c.mp4", 100), metadata("d.json", 5)):
-        base.dispatch("family", observed(record))
-    base.dispatch("family", PassCompleted(0, v))
+        base.handle("family", observed(record))
+    base.handle("family", PassCompleted(0, v))
     assert json.loads(next(block for block in blocks if '"by_kind"' in block)) == base.stats("family")
