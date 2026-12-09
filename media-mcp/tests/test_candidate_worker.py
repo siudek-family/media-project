@@ -24,10 +24,13 @@ class FakeReader:
         self.reads: list[str] = []
         self.unavailable = False
         self.gate: threading.Event | None = None
+        self.hold: tuple[str, threading.Event] | None = None
 
     def read_tags(self, paths):
         if self.gate is not None and self.reads:
             self.gate.wait()
+        if self.hold is not None and self.hold[0] in {path.name for path in paths}:
+            self.hold[1].wait()
         if self.unavailable:
             raise ExiftoolUnavailable("exiftool cannot be started: No such file or directory")
         self.reads.extend(path.name for path in paths)
@@ -52,6 +55,10 @@ def setup(tmp_path: Path):
     worker = CandidateWorker(view, CaptureDateReader(service, reader, ZoneInfo("Europe/Warsaw")), 0.05, 0.2)
     worker.start()
     yield root, view, reader, worker
+    # Release a walk a failed test left waiting, so stop() can join the thread.
+    for event in (reader.gate, reader.hold[1] if reader.hold else None):
+        if event is not None:
+            event.set()
     worker.stop()
 
 
@@ -159,6 +166,82 @@ def test_format_fixes_survive_missing_exiftool(setup) -> None:
     response = worker.candidates("family")
     assert response["format_fixes"] == [{"relative_path": "2020/05/20200501-080000.a b.JPG", "proposed_name": "20200501-080000.a_b.jpg"}]
     assert response["format_fixes_total"] == 1 and not response["format_fixes_truncated"]
+
+
+def _rename(root: Path, view: KnowledgeBase, relative: str, name: str) -> str:
+    """Rename a file on disk and in the knowledge base, as the rename tool does; returns the new relative path."""
+    destination = str(Path(relative).with_name(name))
+    (root / relative).rename(root / destination)
+    view.handle("family", PathsObservedAbsent((relative,), 0))
+    view.handle("family", FilesObserved((FileMetadata(name, destination, 1, "t"),), 0))
+    return destination
+
+
+def _listed(worker: CandidateWorker) -> list[str]:
+    return [item["relative_path"] for item in worker.candidates("family")["rename_candidates"]]
+
+
+def test_partial_entry_of_a_renamed_file_is_not_returned(setup) -> None:
+    root, view, reader, worker = setup
+    reader.gate = threading.Event()
+    for index in range(25):
+        reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
+        _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
+    _verify(view)
+    _until(lambda: len(_listed(worker)) == 10)
+    _rename(root, view, "2020/05/IMG_00.jpg", "20200501-080000.IMG_00.jpg")
+    response = worker.candidates("family")
+    assert "2020/05/IMG_00.jpg" not in _listed(worker) and len(response["rename_candidates"]) == 9
+    assert not response["current"] and response["rename_candidates_truncated"]
+    reader.gate.set()
+    _until(lambda: worker.candidates("family")["current"])
+
+
+def test_complete_entry_of_a_removed_file_is_not_returned(setup) -> None:
+    root, view, reader, worker = setup
+    reader.dates = {"a.jpg": "2020:05:01 08:00:00", "b.jpg": "2020:05:02 08:00:00", "c.jpg": "2019:01:01 08:00:00"}
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        _add(root, view, f"2020/05/{name}")
+    _add(root, view, "2020/05/20200501-080000.x y.jpg")
+    _verify(view)
+    _until(lambda: worker.candidates("family")["current"])
+    reader.gate = threading.Event()
+    reader.dates["d.jpg"] = "2020:05:03 08:00:00"
+    _add(root, view, "2020/05/d.jpg")
+    view.handle("family", PathsObservedAbsent(("2020/05/a.jpg", "2020/05/c.jpg", "2020/05/20200501-080000.x y.jpg"), 0))
+    response = worker.candidates("family")
+    assert _listed(worker) == ["2020/05/b.jpg"] and response["misplaced"] == [] and response["format_fixes"] == []
+    assert response["format_fixes_total"] == 1 and not response["current"]
+    reader.gate.set()
+    _until(lambda: worker.candidates("family")["current"])
+    assert _listed(worker) == ["2020/05/b.jpg", "2020/05/d.jpg"] and worker.candidates("family")["format_fixes_total"] == 0
+
+
+def test_renames_during_the_first_computation_restart_it(setup) -> None:
+    root, view, reader, worker = setup
+    reader.gate = threading.Event()
+    held = threading.Event()
+    reader.hold = ("IMG_40.jpg", held)
+    for index in range(65):
+        reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
+        _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
+    _verify(view)
+    # The first batch (IMG_00..19) is read; the walk then waits in the second batch (IMG_20..39).
+    _until(lambda: len(_listed(worker)) == 10)
+    for index in range(10):
+        _rename(root, view, f"2020/05/IMG_{index:02d}.jpg", f"20200501-080000.IMG_{index:02d}.jpg")
+    before = len(reader.reads)
+    reader.gate.set()
+    # The original walk would now wait on IMG_40 with its old list; the restarted walk lists the next ten from cached dates.
+    _until(lambda: _listed(worker) == [f"2020/05/IMG_{index:02d}.jpg" for index in range(10, 20)])
+    assert worker.candidates("family")["state"] == "computing"
+    held.set()
+    _until(lambda: worker.candidates("family")["current"])
+    assert worker.candidates("family")["state"] == "ready"
+    assert _listed(worker) == [f"2020/05/IMG_{index:02d}.jpg" for index in range(10, 20)]
+    # No file read before the restart is read again after it.
+    assert reader.reads[before:] == [f"IMG_{index:02d}.jpg" for index in range(20, 65)]
+    assert len(reader.reads) == len(set(reader.reads)) == 65
 
 
 def test_format_fixes_are_returned_during_the_first_walk(setup) -> None:
