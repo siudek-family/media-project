@@ -198,9 +198,9 @@ def get_media_stats() -> str:
 
 @_tool
 def get_rename_candidates() -> str:
-    """Propose normalized date-based names (yyyyMMdd-HHmmss.<stem with spaces as _>.<lower-case ext>) for up to 10 files in
-    yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool; list up to 10 files
-    whose date is not allowed in their folder; and list up to 10 already prefixed files that are not yet normalized
+    """Propose normalized date-based names (yyyyMMdd-HHmmss.<stem with spaces as _>.<lower-case ext>) for up to 20 files in
+    yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool; list up to 20 files
+    whose date is not allowed in their folder; and list up to 20 already prefixed files that are not yet normalized
     (format_fixes, with format_fixes_total counting all of them).
 
     Read-only: nothing is renamed; use rename_media_file to apply a proposal or format fix. Lists are current only when

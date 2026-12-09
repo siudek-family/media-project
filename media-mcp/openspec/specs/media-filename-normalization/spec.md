@@ -121,11 +121,11 @@ A rename candidate whose capture month is not allowed for its folder SHALL NOT r
 
 ### Requirement: Bounded, deterministic candidate lists
 
-Files SHALL be examined in ascending relative-path order. The rename-candidate, misplaced and format-fix lists SHALL each hold at most the first 10 qualifying files in that order and SHALL each be marked truncated when an 11th qualifying file exists. Examination of metadata MAY stop once the rename-candidate and misplaced lists are both truncated; the response SHALL NOT report a total count for those two lists. The format-fix list SHALL report its total count.
+Files SHALL be examined in ascending relative-path order. The rename-candidate, misplaced and format-fix lists SHALL each hold at most the first 20 qualifying files in that order and SHALL each be marked truncated when a 21st qualifying file exists. Examination of metadata MAY stop once the rename-candidate and misplaced lists are both truncated; the response SHALL NOT report a total count for those two lists. The format-fix list SHALL report its total count.
 
-#### Scenario: More than ten qualifying files
+#### Scenario: More than twenty qualifying files
 - **WHEN** a root has 50 files that qualify for a proposed name
-- **THEN** the rename-candidate list holds the 10 with the lowest relative paths
+- **THEN** the rename-candidate list holds the 20 with the lowest relative paths
 - **AND** the response indicates that the list was truncated
 
 #### Scenario: Stable lists without changes
@@ -142,7 +142,7 @@ The lists SHALL be recomputed after each full index pass, after each light pass 
 
 #### Scenario: New file appears in the list
 - **WHEN** a new qualifying file is added to a month folder and the index reflects it
-- **THEN** a later response includes it if it falls within the first 10 in path order
+- **THEN** a later response includes it if it falls within the first 20 in path order
 
 #### Scenario: File found by a light pass
 - **WHEN** a light pass adds a qualifying file to the index
@@ -323,7 +323,7 @@ A file in a dated zone whose name has a date prefix followed by a stem and an ex
 
 #### Scenario: Total count
 - **WHEN** a root has 37 format fixes
-- **THEN** the format-fix list holds the first 10 in path order, is marked truncated, and the total is 37
+- **THEN** the format-fix list holds the first 20 in path order, is marked truncated, and the total is 37
 
 ### Requirement: rename_media_file accepts only the normalized name in dated zones
 
