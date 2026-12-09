@@ -223,17 +223,21 @@ def normalized_stem(stem: str) -> str:
 def normalized_name(name: str, moment: datetime, taken: set[str]) -> str | None:
     """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
 
-    `taken` holds case-folded names of the other files in the folder. None when the stem is empty after normalization.
+    A stem that is just the same date written as `yyyyMMdd_HHmmss` is left out when the name has an extension:
+    `20261202_230315.JPG` becomes `20261202-230315.jpg`. Without an extension the stem stays, since a bare prefix would
+    not be a prefixed name. `taken` holds case-folded names of the other files in the folder. None when the stem is
+    empty after normalization.
     """
     suffix = PurePosixPath(name).suffix
     stem = normalized_stem(name[: len(name) - len(suffix)])
     if not stem:
         return None
-    prefix, rest = f"{moment:%Y%m%d-%H%M%S}", f"{stem}{suffix.lower()}"
-    proposal, counter = f"{prefix}.{rest}", 0
+    prefix = f"{moment:%Y%m%d-%H%M%S}"
+    rest = suffix.lower() if suffix and stem == f"{moment:%Y%m%d_%H%M%S}" else f".{stem}{suffix.lower()}"
+    proposal, counter = f"{prefix}{rest}", 0
     while proposal.casefold() in taken:
         counter += 1
-        proposal = f"{prefix}-{counter}.{rest}"
+        proposal = f"{prefix}-{counter}{rest}"
     return proposal
 
 

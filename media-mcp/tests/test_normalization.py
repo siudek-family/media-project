@@ -583,3 +583,62 @@ def test_name_rule_accepts_any_free_suffix() -> None:
     assert not rule.accepts("20200512-143015-2.a.jpg")  # taken
     assert not rule.accepts("20200512-143015-0.a.jpg") and not rule.accepts("20200512-143015-01.a.jpg")
     assert not rule.accepts("20200512-143016-1.a.jpg") and not rule.accepts("20200512-143015-1.a.JPG")
+
+
+# A stem that repeats the name date is left out
+
+PHONE_MOMENT = datetime(2026, 12, 2, 23, 3, 15)
+
+
+def test_stem_that_repeats_the_capture_date_is_left_out() -> None:
+    assert normalized_name("20261202_230315.JPG", PHONE_MOMENT, set()) == "20261202-230315.jpg"
+
+
+def test_short_name_collides_with_another_file() -> None:
+    assert normalized_name("20261202_230315.jpg", PHONE_MOMENT, {"20261202-230315.jpg"}) == "20261202-230315-1.jpg"
+
+
+def test_stem_date_differs_from_the_capture_date() -> None:
+    later = datetime(2026, 12, 2, 23, 3, 16)
+    assert normalized_name("20261202_230315.jpg", later, set()) == "20261202-230316.20261202_230315.jpg"
+
+
+@pytest.mark.parametrize("name", ["20261202_230315_001.jpg", "IMG_20261202_230315.jpg"])
+def test_stem_with_more_than_the_date_is_kept(name: str) -> None:
+    assert normalized_name(name, PHONE_MOMENT, set()) == f"20261202-230315.{name}"
+
+
+def test_name_without_an_extension_keeps_its_stem() -> None:
+    assert normalized_name("20261202_230315", PHONE_MOMENT, set()) == "20261202-230315.20261202_230315"
+
+
+def test_short_name_is_proposed() -> None:
+    path = "2026/12/20261202_230315.JPG"
+    lists = build_lists([path], _lookup({path: PHONE_MOMENT}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20261202-230315.jpg"]
+
+
+def test_name_renamed_under_the_earlier_rule_is_a_format_fix() -> None:
+    path = "2026/12/20261202-230315.20261202_230315.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20261202-230315.jpg")]
+    rule = required_name(path, lambda: None, lambda: {"20261202-230315.20261202_230315.jpg"})
+    assert rule is not None and rule.accepts("20261202-230315.jpg")
+
+
+def test_short_name_is_left_as_it_is() -> None:
+    paths = ["2026/12/20261202-230315.jpg"]
+    assert build_lists(paths, _lookup({})) == CandidateLists()
+    with pytest.raises(NamingRuleViolation, match="no extension after its date prefix"):
+        required_name(paths[0], lambda: None, lambda: {"20261202-230315.jpg"})
+
+
+def test_name_rule_for_a_short_name() -> None:
+    rule = required_name(
+        "2026/12/20261202_230315.jpg",
+        lambda: CaptureDate(PHONE_MOMENT, "ExifIFD:DateTimeOriginal"),
+        lambda: {"20261202_230315.jpg", "20261202-230315-2.jpg"},
+    )
+    assert rule is not None and rule.expected == "20261202-230315.jpg"
+    assert rule.accepts("20261202-230315.jpg") and rule.accepts("20261202-230315-1.jpg")
+    assert not rule.accepts("20261202-230315-2.jpg")  # taken
+    assert not rule.accepts("20261202-230315.20261202_230315.jpg") and not rule.accepts("20261202-230315.JPG")

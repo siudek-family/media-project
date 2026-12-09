@@ -519,6 +519,18 @@ async def test_format_fixes_need_no_metadata(index_service: MediaFileService, tm
 
 
 @pytest.mark.anyio
+async def test_stem_that_repeats_the_capture_date_is_left_out(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    from datetime import datetime
+
+    _files(tmp_path, "2026/12/20261202_230315.jpg")
+    async with server.index_lifespan(server.mcp):
+        capture_dates({"2026/12/20261202_230315.jpg": datetime(2026, 12, 2, 23, 3, 15)})
+        with pytest.raises(ToolError, match=r"normalized name: 2026/12/20261202-230315\.jpg"):
+            await _rename("2026/12/20261202_230315.jpg", "2026/12/20261202-230315.20261202_230315.jpg")
+        assert await _rename("2026/12/20261202_230315.jpg", "2026/12/20261202-230315.jpg") == "2026/12/20261202-230315.jpg"
+
+
+@pytest.mark.anyio
 async def test_rename_collision_uses_live_folder_names(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
     from datetime import datetime
 
