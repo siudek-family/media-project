@@ -16,4 +16,4 @@
 
 - [x] 3.1 Update the "Rename candidates" paragraph in `README.md`: entries for files no longer indexed are omitted, and a computation restarts after index changes, reusing cached dates.
 - [x] 3.2 Run `uv run ruff check media_server tests`, `uv run ruff format --check media_server tests`, `uv run mypy` and `uv run pytest`, and verify all pass.
-- [ ] 3.3 Use the `media-mcp:verify` skill to run the server from the working tree and check that, during a first computation, renaming the listed candidates makes the next ones appear.
+- [x] 3.3 Use the `media-mcp:verify` skill to run the server from the working tree and check that, during a first computation, renaming the listed candidates makes the next ones appear.

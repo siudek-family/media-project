@@ -1,4 +1,4 @@
-"""Confined filesystem operations for configured media roots."""
+"""Confined filesystem operations for the configured media root."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from typing import Any, Generator, Iterator
 from zoneinfo import ZoneInfo
 
 from media_server.errors import InvalidMediaPath, MediaAccessError, MediaConfigurationError
-from media_server.libraries import Libraries
 from media_server.media_index import (
     DirectoryListing,
     DirectoryMetadata,
@@ -22,6 +21,7 @@ from media_server.media_index import (
     MediaIndexConfiguration,
     MediaIndexDiagnostic,
 )
+from media_server.media_root import MediaRoot
 from media_server.normalization import LocalTimeCamera
 from media_server.paths import is_link_or_reparse_point, is_link_or_reparse_stat, is_within, reject_link_components
 
@@ -68,28 +68,21 @@ def _rename_case(source: Path, destination: Path) -> None:
 
 
 class MediaFileService:
-    """Expose filesystem operations limited to explicit media roots."""
+    """Expose filesystem operations limited to the configured media root."""
 
-    def __init__(self, libraries: Libraries, inventory_dir: Path) -> None:
+    def __init__(self, media_root: MediaRoot, inventory_dir: Path) -> None:
         self.index_configuration: MediaIndexConfiguration | None = None
         self.timezone: ZoneInfo = ZoneInfo("Europe/Warsaw")
         self.local_time_cameras: frozenset[LocalTimeCamera] = frozenset()
-        self._libraries = libraries
+        self._media_root = media_root
         self._inventory_dir = Path(inventory_dir)
-        # Roots validated by the latest walk or listing; observe_directory reads times below them without re-validating.
-        self._validated_roots: dict[str, Path] = {}
-
-    def configured_roots(self) -> list[dict[str, str]]:
-        """Return configured root identifiers without revealing host paths."""
-        return [{"root_id": root_id} for root_id in self._libraries.ids()]
-
-    def index_root_bindings(self) -> dict[str, Path]:
-        """Return validated internal root bindings, never a public tool result."""
-        return self._libraries.bindings()
+        # The root as the latest walk or listing validated it, or None before the first; observe_directory reads times below
+        # it without re-validating.
+        self._validated_root: Path | None = None
 
     def validate_configuration(self) -> None:
-        """Validate all configured roots and the existing separate catalog."""
-        self._libraries.validate()
+        """Validate the configured media root and the existing separate catalog."""
+        self._media_root.resolve()
 
         inventory_dir = self._get_inventory_dir()
         try:
@@ -112,9 +105,9 @@ class MediaFileService:
             raise InvalidMediaPath("Parent-directory traversal is not allowed.")
         return path
 
-    def _resolve_media_path(self, root_id: str, relative_path: str, *, allow_root: bool = False) -> tuple[Path, Path]:
-        """Resolve a relative path while enforcing its media-root boundary."""
-        root = self._libraries.resolve(root_id)
+    def _resolve_media_path(self, relative_path: str, *, allow_root: bool = False) -> tuple[Path, Path]:
+        """Resolve a relative path while enforcing the media-root boundary."""
+        root = self._media_root.resolve()
         path = self._parse_relative_path(relative_path)
         if not allow_root and (str(path) in ("", ".") or not path.parts):
             raise InvalidMediaPath("A file path is required.")
@@ -132,9 +125,9 @@ class MediaFileService:
             raise MediaConfigurationError("CATALOG_ROOT must be an absolute path.")
         reject_link_components(self._inventory_dir)
         inventory_dir = self._inventory_dir.resolve(strict=False)
-        for library_root in self._libraries.bindings().values():
-            if is_within(inventory_dir, library_root) or is_within(library_root, inventory_dir):
-                raise MediaConfigurationError("CATALOG_ROOT must be separate from all media roots.")
+        media_root = self._media_root.resolve()
+        if is_within(inventory_dir, media_root) or is_within(media_root, inventory_dir):
+            raise MediaConfigurationError("CATALOG_ROOT must be separate from the media root.")
         return inventory_dir
 
     @staticmethod
@@ -156,21 +149,21 @@ class MediaFileService:
             "modified_at": datetime.fromtimestamp(file_stat.st_mtime, tz=timezone.utc).isoformat(),
         }
 
-    def get_file_info(self, root_id: str, relative_path: str) -> dict[str, Any]:
+    def get_file_info(self, relative_path: str) -> dict[str, Any]:
         """Read metadata for a single regular file."""
-        root, file_path = self._resolve_media_path(root_id, relative_path)
+        root, file_path = self._resolve_media_path(relative_path)
         if not file_path.is_file():
             raise InvalidMediaPath("The requested path is not a regular file.")
         return self._file_record(file_path, file_path.relative_to(root))
 
-    def metadata_read_path(self, root_id: str, relative_path: str) -> Path:
+    def metadata_read_path(self, relative_path: str) -> Path:
         """Absolute path of a regular file inside its root for an external metadata reader; never returned to clients.
 
         Applies the same confinement and link checks as get_file_info, so a candidate swapped for a link is refused.
         """
         if "\n" in relative_path or "\r" in relative_path:
             raise InvalidMediaPath("Line breaks in file names are not supported by the metadata reader.")
-        _, file_path = self._resolve_media_path(root_id, relative_path)
+        _, file_path = self._resolve_media_path(relative_path)
         try:
             file_stat = file_path.lstat()
         except OSError as error:
@@ -183,17 +176,17 @@ class MediaFileService:
             raise InvalidMediaPath("The file name is not valid UTF-8.") from error
         return file_path
 
-    def folder_entry_names(self, root_id: str, relative_dir: str) -> set[str]:
-        """Names of all entries directly in one directory of a root, without stat calls (design D6)."""
-        _, directory = self._resolve_media_path(root_id, relative_dir, allow_root=True)
+    def folder_entry_names(self, relative_dir: str) -> set[str]:
+        """Names of all entries directly in one directory of the root, without stat calls (design D6)."""
+        _, directory = self._resolve_media_path(relative_dir, allow_root=True)
         if not directory.is_dir():
             raise InvalidMediaPath("The requested path is not a directory.")
         with os.scandir(directory) as entries:
             return {entry.name for entry in entries}
 
-    def compute_checksum(self, root_id: str, relative_path: str) -> str:
+    def compute_checksum(self, relative_path: str) -> str:
         """Calculate a file's SHA-256 checksum in bounded memory."""
-        _, file_path = self._resolve_media_path(root_id, relative_path)
+        _, file_path = self._resolve_media_path(relative_path)
         if not file_path.is_file():
             raise InvalidMediaPath("The requested path is not a regular file.")
 
@@ -232,9 +225,9 @@ class MediaFileService:
             return False
         return stat.S_ISREG(marker_stat.st_mode) and not is_link_or_reparse_point(marker)
 
-    def index_file_info(self, root_id: str, relative_path: str) -> FileMetadata | None:
+    def index_file_info(self, relative_path: str) -> FileMetadata | None:
         """Read live metadata only when every ancestor is eligible."""
-        root, path = self._resolve_media_path(root_id, relative_path)
+        root, path = self._resolve_media_path(relative_path)
         directory = path.parent
         while True:
             if self._has_no_media_marker(directory):
@@ -244,9 +237,7 @@ class MediaFileService:
             directory = directory.parent
         return FileMetadata(**self._file_record(path, path.relative_to(root)))
 
-    def walk_index(
-        self, root_id: str, start: str = ""
-    ) -> Generator[FileMetadata | DirectoryMetadata | MediaIndexDiagnostic | None, None, None]:
+    def walk_index(self, start: str = "") -> Generator[FileMetadata | DirectoryMetadata | MediaIndexDiagnostic | None, None, None]:
         """Yield metadata, incomplete observations, and cooperative directory boundaries.
 
         Every directory listed, or found excluded by a marker, is reported once as DirectoryMetadata (the root as ""), with the
@@ -256,15 +247,15 @@ class MediaFileService:
         directory, or inside an excluded subtree yields no records and no diagnostics: nothing below it is eligible.
         """
         try:
-            root = self._libraries.resolve(root_id)
+            root = self._media_root.resolve()
         except (OSError, MediaAccessError) as error:
-            logging.getLogger(__name__).warning("Index root %s unavailable: %s", root_id, error)
-            yield MediaIndexDiagnostic(root_id, ".", "unavailable", "Media root is unavailable or unsafe.")
+            logging.getLogger(__name__).warning("Index root unavailable: %s", error)
+            yield MediaIndexDiagnostic(".", "unavailable", "Media root is unavailable or unsafe.")
             return
         top = root
         if start:
             try:
-                _, top = self._resolve_media_path(root_id, start, allow_root=True)
+                _, top = self._resolve_media_path(start, allow_root=True)
                 directory = top.parent
                 while is_within(directory, root):
                     if self._has_no_media_marker(directory):
@@ -277,17 +268,17 @@ class MediaFileService:
             except FileNotFoundError, NotADirectoryError:
                 return
             except (OSError, MediaAccessError) as error:
-                logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, start, error)
-                yield MediaIndexDiagnostic(root_id, start, "incomplete", "Directory observation failed or the path is unsafe.")
+                logging.getLogger(__name__).warning("Index directory %s failed: %s", start, error)
+                yield MediaIndexDiagnostic(start, "incomplete", "Directory observation failed or the path is unsafe.")
                 return
         # Every directory on the stack was observed as a real directory (not a link or reparse point) inside the root,
         # either above or as an entry of its parent, so entries need one lstat each instead of re-validating every
         # ancestor. On slow mounts (WSL drvfs/9p) each avoided call is a network round trip.
-        self._validated_roots[root_id] = root
+        self._validated_root = root
         pending = [(top, "" if top == root else top.relative_to(root).as_posix())]
         while pending:
             directory, relative = pending.pop()
-            listing = self._list(root_id, directory, relative)
+            listing = self._list(directory, relative)
             match listing:
                 case None:
                     yield None
@@ -304,7 +295,7 @@ class MediaFileService:
                         yield None
                     yield None
 
-    def _list(self, root_id: str, directory: Path, relative: str) -> DirectoryListing | ExcludedDirectory | MediaIndexDiagnostic | None:
+    def _list(self, directory: Path, relative: str) -> DirectoryListing | ExcludedDirectory | MediaIndexDiagnostic | None:
         """List one directory whose ancestors are known to be real, eligible directories inside the root.
 
         The directory's time is read before it is listed, so a change landing during the listing is either seen or leaves a
@@ -325,8 +316,8 @@ class MediaFileService:
                     return ExcludedDirectory(relative, directory.lstat().st_mtime_ns)
                 except OSError:
                     return None
-            logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, relative or ".", error)
-            return MediaIndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
+            logging.getLogger(__name__).warning("Index directory %s failed: %s", relative or ".", error)
+            return MediaIndexDiagnostic(relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
         observed: list[tuple[os.DirEntry[str], os.stat_result | BaseException]] = []
         for entry in entries:
             try:
@@ -348,38 +339,36 @@ class MediaFileService:
             relative_path = prefix + entry.name
             if isinstance(entry_stat, BaseException) or is_link_or_reparse_stat(entry_stat):
                 reason = entry_stat if isinstance(entry_stat, BaseException) else "link or reparse point"
-                logging.getLogger(__name__).warning("Index observation %s/%s failed: %s", root_id, relative_path, reason)
-                diagnostics.append(
-                    MediaIndexDiagnostic(root_id, relative_path, "incomplete", "File observation failed or the path is unsafe.")
-                )
+                logging.getLogger(__name__).warning("Index observation %s failed: %s", relative_path, reason)
+                diagnostics.append(MediaIndexDiagnostic(relative_path, "incomplete", "File observation failed or the path is unsafe."))
             elif stat.S_ISDIR(entry_stat.st_mode):
                 subdirectories.append(relative_path)
             elif stat.S_ISREG(entry_stat.st_mode):
                 files.append(FileMetadata(**self._metadata(entry.name, relative_path, entry_stat)))
         return DirectoryListing(relative, directory_stat.st_mtime_ns, tuple(files), tuple(subdirectories), tuple(diagnostics))
 
-    def observe_directory(self, root_id: str, relative: str) -> DirectoryMetadata | MediaIndexDiagnostic:
+    def observe_directory(self, relative: str) -> DirectoryMetadata | MediaIndexDiagnostic:
         """One lstat of a known directory: its current time, or a diagnostic for a missing path, a link or a non-directory.
 
         The root is the one the latest walk or listing validated, and the path is not re-validated component by component:
         this only reads a time. Listing a changed directory goes through list_directory, which validates the whole path.
         """
         try:
-            root = self._validated_roots.get(root_id) or self._libraries.resolve(root_id)
-            self._validated_roots[root_id] = root
+            root = self._validated_root or self._media_root.resolve()
+            self._validated_root = root
             directory_stat = (root / self._parse_relative_path(relative)).lstat()
             if is_link_or_reparse_stat(directory_stat) or not stat.S_ISDIR(directory_stat.st_mode):
                 raise InvalidMediaPath("Links and reparse points are not allowed.")
         except (OSError, MediaAccessError) as error:
-            logging.getLogger(__name__).info("Index directory check %s/%s failed: %s", root_id, relative or ".", error)
-            return MediaIndexDiagnostic(root_id, relative or ".", "unobservable", "Directory could not be checked or the path is unsafe.")
+            logging.getLogger(__name__).info("Index directory check %s failed: %s", relative or ".", error)
+            return MediaIndexDiagnostic(relative or ".", "unobservable", "Directory could not be checked or the path is unsafe.")
         return DirectoryMetadata(relative, directory_stat.st_mtime_ns, False)
 
-    def list_directory(self, root_id: str, relative: str) -> DirectoryListing | ExcludedDirectory | MediaIndexDiagnostic:
+    def list_directory(self, relative: str) -> DirectoryListing | ExcludedDirectory | MediaIndexDiagnostic:
         """List one directory's direct entries with the confinement, link and marker rules of walk_index."""
         try:
-            root, directory = self._resolve_media_path(root_id, relative, allow_root=True)
-            self._validated_roots[root_id] = root
+            root, directory = self._resolve_media_path(relative, allow_root=True)
+            self._validated_root = root
             ancestor = directory.parent
             while directory != root and is_within(ancestor, root):
                 if self._has_no_media_marker(ancestor):
@@ -388,11 +377,11 @@ class MediaFileService:
                     break
                 ancestor = ancestor.parent
         except (OSError, MediaAccessError) as error:
-            logging.getLogger(__name__).warning("Index directory %s/%s failed: %s", root_id, relative or ".", error)
-            return MediaIndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
-        listing = self._list(root_id, directory, relative)
+            logging.getLogger(__name__).warning("Index directory %s failed: %s", relative or ".", error)
+            return MediaIndexDiagnostic(relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
+        listing = self._list(directory, relative)
         if listing is None:
-            return MediaIndexDiagnostic(root_id, relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
+            return MediaIndexDiagnostic(relative or ".", "incomplete", "Directory observation failed or the path is unsafe.")
         return listing
 
     @staticmethod
@@ -400,13 +389,10 @@ class MediaFileService:
         """Read one listed entry's metadata without following links (cached by scandir where the OS allows)."""
         return entry.stat(follow_symlinks=False)
 
-    def create_inventory(self, root_id: str) -> dict[str, int]:
+    def create_inventory(self) -> dict[str, int]:
         """Create missing per-file JSON records in the separate catalog."""
-        root = self._libraries.resolve(root_id)
-        inventory_dir = self._get_inventory_dir()
-        library_inventory = inventory_dir / root_id
-        reject_link_components(library_inventory)
-        library_inventory.mkdir(parents=True, exist_ok=True)
+        root = self._media_root.resolve()
+        library_inventory = self._get_inventory_dir()
         reject_link_components(library_inventory)
 
         created = 0
@@ -425,7 +411,7 @@ class MediaFileService:
                 continue
 
             record = self._file_record(file_path, relative_path)
-            record["checksum"] = self.compute_checksum(root_id, relative_path.as_posix())
+            record["checksum"] = self.compute_checksum(relative_path.as_posix())
             with record_path.open("x", encoding="utf-8") as catalog_file:
                 json.dump(record, catalog_file, ensure_ascii=False, indent=2)
                 catalog_file.write("\n")
@@ -433,12 +419,10 @@ class MediaFileService:
 
         return {"created": created, "skipped_existing": skipped}
 
-    def _move_file(self, root_id: str, source_path: str, destination_path: str) -> Path:
+    def _move_file(self, source_path: str, destination_path: str) -> Path:
         """Move a regular file to a non-existing path in the same media root."""
-        root, source = self._resolve_media_path(root_id, source_path)
-        destination_root, destination = self._resolve_media_path(root_id, destination_path)
-        if root != destination_root:
-            raise InvalidMediaPath("Source and destination roots must match.")
+        _, source = self._resolve_media_path(source_path)
+        _, destination = self._resolve_media_path(destination_path)
         if source == destination:
             raise InvalidMediaPath("Source and destination must be different.")
         if not source.is_file():
@@ -460,20 +444,20 @@ class MediaFileService:
             source.unlink()
         return destination
 
-    def rename_media_file(self, root_id: str, source_path: str, destination_path: str) -> str:
+    def rename_media_file(self, source_path: str, destination_path: str) -> str:
         """Rename a regular file without changing its parent directory."""
-        _, source = self._resolve_media_path(root_id, source_path)
-        _, destination = self._resolve_media_path(root_id, destination_path)
+        _, source = self._resolve_media_path(source_path)
+        _, destination = self._resolve_media_path(destination_path)
         if source.parent != destination.parent:
             raise InvalidMediaPath("Rename must stay in the source file's directory; use move instead.")
-        self._move_file(root_id, source_path, destination_path)
-        return destination.relative_to(self._libraries.resolve(root_id)).as_posix()
+        self._move_file(source_path, destination_path)
+        return destination.relative_to(self._media_root.resolve()).as_posix()
 
-    def move_media_file(self, root_id: str, source_path: str, destination_path: str) -> str:
-        """Move a regular file within the same configured media root."""
-        _, source = self._resolve_media_path(root_id, source_path)
-        _, destination = self._resolve_media_path(root_id, destination_path)
+    def move_media_file(self, source_path: str, destination_path: str) -> str:
+        """Move a regular file to another existing directory of the media root."""
+        _, source = self._resolve_media_path(source_path)
+        _, destination = self._resolve_media_path(destination_path)
         if source.parent == destination.parent:
             raise InvalidMediaPath("Move requires a different directory; use rename instead.")
-        self._move_file(root_id, source_path, destination_path)
-        return destination.relative_to(self._libraries.resolve(root_id)).as_posix()
+        self._move_file(source_path, destination_path)
+        return destination.relative_to(self._media_root.resolve()).as_posix()

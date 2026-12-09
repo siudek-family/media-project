@@ -1,37 +1,37 @@
 # Media MCP server
 
-This folder (`media-mcp/`) holds the media MCP server: the `media_server` package, its tests, OpenSpec artifacts and the container image. The project exposes media-library operations exclusively through local MCP servers; the media server reads and changes files only inside explicitly configured roots.
+This folder (`media-mcp/`) holds the media MCP server: the `media_server` package, its tests, OpenSpec artifacts and the container image. The project exposes media-library operations exclusively through local MCP servers; the media server reads and changes files only inside one explicitly configured media root.
 
 ## Media MCP server
 
 The current server provides tools to:
 
-- list configured root identifiers and read details of individual files;
+- read details of individual files;
 - calculate SHA-256 checksums;
 - create per-file JSON inventory records in a separate catalog directory;
-- rename files (in the dated `yyyy/MM` folders only to their normalized date-based name) and move them between existing directories in the same root;
+- rename files (in the dated `yyyy/MM` folders only to their normalized date-based name) and move them between existing directories of the media root;
 - inspect automatic in-memory index status and collection statistics (file counts and bytes per media kind and extension);
 - review proposed date-based names for files in `yyyy/MM` folders, and files whose capture date contradicts their folder.
 
-The server does not enumerate files: libraries are too large for listings to be useful to MCP clients, and users browse media files directly. Tools that work on one file take a relative path the client already knows. The one bounded exception is `get_rename_candidates`, which returns at most 10 + 10 + 10 selected paths for review.
+Every tool works on the one configured media root, so none takes a root identifier. The server does not enumerate files: libraries are too large for listings to be useful to MCP clients, and users browse media files directly. Tools that work on one file take a relative path the client already knows. The one bounded exception is `get_rename_candidates`, which returns at most 10 + 10 + 10 selected paths for review.
 
 It does not read arbitrary file contents (only embedded date metadata of rename candidates, see below), delete or copy files, follow symbolic links/reparse points, create destination directories for move operations, or overwrite files. Directories containing `no_media.json` are excluded from inventory generation. Existing catalog records are preserved and reported as skipped. Rename and move tools execute immediately after validation; they do not have a separate confirmation step.
 
 ### Configure and start
 
 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and make its `uv` command available to VS Code. Check it with `uv --version`. `uv` uses a compatible Python 3.15+ interpreter, downloading one if needed.
-2. Edit `media_server/config.json`, adding only trusted, absolute media directories and an existing catalog directory, for example:
+2. Edit `media_server/config.json`, naming one trusted, absolute media directory and an existing catalog directory, for example:
 
    ```json
    {
-     "media_roots": {
-       "family": "/mnt/media/Family"
-     },
+     "media_root": "/mnt/media/Family",
      "catalog_root": "/mnt/media/catalog"
    }
    ```
 
-   The server validates at startup that every configured path is absolute, exists, and is a directory. It exits with an error if a directory is missing or if the catalog overlaps a media root. Create the catalog directory before starting the server.
+   The server serves exactly one media root. It validates at startup that both configured paths are absolute, exist, and are directories. It exits with an error if a directory is missing or if the catalog overlaps the media root. Create the catalog directory before starting the server. A configuration that still uses the former `media_roots` object is rejected with an error asking for `media_root`.
+
+   Upgrading from `media_roots`: inventory records used to be written to `catalog_root/<root id>/`; they are now written directly in `catalog_root`. Move the contents of the old `catalog_root/<root id>/` directory up one level before the next `create_inventory`, or it creates every record again.
 
    The optional top-level `timezone` key names the IANA time zone (default `Europe/Warsaw`) used to express capture times that videos store in UTC as local time for rename candidates, for example `"timezone": "Europe/Warsaw"`. An unknown zone or a non-string value is a configuration error at startup.
 
@@ -81,19 +81,19 @@ Existing two-key configurations remain valid. The optional `index` object accept
 }
 ```
 
-Insert this object alongside `media_roots` and `catalog_root`. `reconcile_interval_seconds` is the time between full passes, measured **after** each full cycle ends, and defaults to 600 seconds. `light_pass_interval_seconds` is the time between light passes of a root, measured after the previous light or full pass of that root ends, and defaults to 30 seconds. Both must be positive finite numbers, not booleans.
+Insert this object alongside `media_root` and `catalog_root`. `reconcile_interval_seconds` is the time between full passes, measured **after** each full cycle ends, and defaults to 600 seconds. `light_pass_interval_seconds` is the time between light passes, measured after the previous light or full pass ends, and defaults to 30 seconds. Both must be positive finite numbers, not booleans.
 
 Any other key in `index` is rejected at startup. Old `.media-index/` directories and the `media_project-media-index` Docker volume are no longer read or written, and the server never deletes them; remove them when convenient.
 
 #### Startup and discovery
 
-Discovery starts automatically for every root, outside MCP request handling. Until the first full pass of a root succeeds in the current process, its state is `scanning`, with the count of records found so far. Records become visible in batches as they are discovered. For large libraries, wait for a state with `verified_at` (`ready` or `reconciling`) before treating statistics as complete.
+Discovery starts automatically, outside MCP request handling. Until the first full pass succeeds in the current process, its state is `scanning`, with the count of records found so far. Records become visible in batches as they are discovered. For large libraries, wait for a state with `verified_at` (`ready` or `reconciling`) before treating statistics as complete.
 
 Eligible regular files include extensionless and arbitrary-extension files. No background checksums, content reads, or JSON inventory writes occur. `no_media.json` excludes its directory and descendants; links/reparse points are never followed.
 
 #### Full passes
 
-Each root is fully traversed again once `reconcile_interval_seconds` has passed since the previous full cycle **ended**, so on a large library where one pass takes longer than the interval, passes do not run back to back. An index failure after a rename or move, or a light pass that cannot check a directory of a `ready` root, requests a prompt full pass that does not wait for the interval. Successful full passes reflect stable external creates, edits, deletions, moves, directory renames and marker changes. The server does not subscribe to filesystem change events: they are unreliable on Docker/WSL2 bind mounts of Windows drives and network shares, so periodic passes are the only source of external updates. Paths are the identifiers: there are no stable file identities or operation-history guarantees.
+The root is fully traversed again once `reconcile_interval_seconds` has passed since the previous full cycle **ended**, so on a large library where one pass takes longer than the interval, passes do not run back to back. An index failure after a rename or move, or a light pass that cannot check a directory of a `ready` root, requests a prompt full pass that does not wait for the interval. Successful full passes reflect stable external creates, edits, deletions, moves, directory renames and marker changes. The server does not subscribe to filesystem change events: they are unreliable on Docker/WSL2 bind mounts of Windows drives and network shares, so periodic passes are the only source of external updates. Paths are the identifiers: there are no stable file identities or operation-history guarantees.
 
 #### Light passes
 
@@ -101,7 +101,7 @@ Adding, removing or renaming an entry changes the modification time of the direc
 
 A light pass detects created, deleted, renamed and moved files and directories, and added or removed markers. It does not detect a file edited in place, whose size or time changes without changing its directory; such changes appear after the next full pass. A light pass runs only after the root's first full pass has ended in this process, never during a full pass, and only while the root is `ready` or `degraded`. A light pass that cannot check or list a directory forgets nothing: its errors appear in the status `errors` until the next light pass, and a `ready` root asks for a prompt full pass.
 
-One inaccessible, rejected, or disappearing path makes coverage degraded for its root. Observed additions/updates still publish, but records the pass did not see are removed only after a completely successful, uncancelled pass of that root. Previously indexed records therefore remain during incomplete observations. Unavailable roots retry independently without preventing other roots from reconciling.
+One inaccessible, rejected, or disappearing path makes coverage degraded. Observed additions/updates still publish, but records the pass did not see are removed only after a completely successful, uncancelled pass. Previously indexed records therefore remain during incomplete observations. An unavailable root is retried by later passes.
 
 #### Rename and move
 
@@ -111,7 +111,7 @@ If the filesystem changes but the destination cannot be indexed, the tool raises
 
 ### Index MCP tools
 
-`get_media_index_status(root_id)` returns a JSON object containing `root_id`, `record_count`, `revision`, `state` and `errors`. No field is ever `null`. Errors contain `root_id`, `relative_path`, `code`, and `message`; public diagnostics never contain configured absolute directories. They list the errors of the latest full pass that did not succeed and those of the latest light pass.
+`get_media_index_status()` returns a JSON object containing `record_count`, `revision`, `state` and `errors`. No field is ever `null`. Errors contain `relative_path`, `code`, and `message`; public diagnostics never contain configured absolute directories. They list the errors of the latest full pass that did not succeed and those of the latest light pass.
 
 `state` is an object whose `name` is one of the states below and which carries only the fields valid in that state. Times are UTC ISO 8601 timestamps from this process: `verified_at` is when the full pass that verified the root ended, and `lists_checked_at` is when the latest full or light pass that confirmed the directory listings ended.
 
@@ -133,11 +133,10 @@ If the filesystem changes but the destination cannot be indexed, the tool raises
 
 A root is verified exactly when its state has `verified_at`, which is never a real-time guarantee. It stays verified while a later full pass is `reconciling` and changes only when that pass ends, so clients deciding whether statistics are complete should check for `verified_at` rather than compare the name with `ready`. A light pass moves only `lists_checked_at`. Restart resets everything: the index is empty and the state is `scanning` until the first full pass ends. Mutation errors remain visible until a successful full pass clears them.
 
-`get_media_stats(root_id)` summarizes one root from the in-memory index. It returns the same status fields plus `total` and `media` (file count and bytes; `media` covers every kind except `other`), `by_kind` (always `image`, `video`, `audio` and `other`), `by_extension` and `other_extensions`. For example, a ready root with two photos, one video and one sidecar looks like:
+`get_media_stats()` summarizes the media root from the in-memory index. It returns the same status fields plus `total` and `media` (file count and bytes; `media` covers every kind except `other`), `by_kind` (always `image`, `video`, `audio` and `other`), `by_extension` and `other_extensions`. For example, a ready root with two photos, one video and one sidecar looks like:
 
 ```json
 {
-  "root_id": "family",
   "record_count": 4,
   "revision": 4,
   "state": {"name": "ready", "verified_at": "2026-01-01T00:00:00+00:00", "lists_checked_at": "2026-01-01T00:00:00+00:00"},
@@ -168,7 +167,7 @@ The media kind comes from the lowercased last extension of the filename, using a
 | `audio` | `.mp3 .m4a .aac .wav .flac .ogg .opus .wma .aiff .aif .amr` |
 | `other` | everything else, including files without an extension such as `README` or `.DS_Store` (reported under the empty extension `""`) |
 
-Classification only affects statistics; every eligible file is still indexed. `by_extension` lists at most 50 extensions, ordered by descending file count and then by extension; any further extensions are summed in `other_extensions` with their count. Statistics are computed from in-memory totals without traversing media. Until the state has `verified_at` they cover only the records found so far. Unknown roots fail explicitly.
+Classification only affects statistics; every eligible file is still indexed. `by_extension` lists at most 50 extensions, ordered by descending file count and then by extension; any further extensions are summed in `other_extensions` with their count. Statistics are computed from in-memory totals without traversing media. Until the state has `verified_at` they cover only the records found so far.
 
 Existing filesystem tools still validate live paths, rather than trusting cached records. Explicit checksums and JSON inventory creation are unchanged, and existing catalog JSON is not synchronized after mutations. Index exclusions do not prohibit rename or move operations within marked directories.
 
@@ -202,17 +201,16 @@ A candidate whose capture month is not allowed in its folder gets no name. It is
 
 A file that already has a date prefix followed by a stem and an extension, whose prefix month is allowed, but whose name differs from its normalized name (spaces, an upper-case extension, mis-decoded letters, or a `-N` suffix that is no longer needed) is listed as a **format fix**. Its normalized name keeps the date from the prefix. No two format fixes or proposals in a folder get the same name. Format fixes come from paths alone, so they are counted in full and returned even when exiftool is unavailable.
 
-Files are examined in relative-path order, and each list holds the first 10 matching files. A list is marked truncated when an 11th file matches. Only format fixes report a total; for the other two lists reading stops once both are truncated, so the remaining candidates are not read. During a root's first computation, format fixes are returned at once and the other lists as they are found, with `state` `computing`. A list never contains a file the index no longer holds: a file renamed or moved since the lists were computed is left out at once. When the index changes during a computation, that computation is abandoned and a new one starts from the current index once the changes settle; capture dates already read are reused, so during a long first computation the next files appear a few seconds after the listed ones are renamed. Lists are computed on a separate thread, never during directory traversal. The first computation runs after a root's first successful pass in this process; after that, the lists are recomputed about 2 s after each full pass or index change settles (at most 10 s during a continuous burst). One persistent `exiftool -stay_open` process reads files in batches, and results are cached in memory by path, size and modification time, so unchanged files are not read again. Before each read, the path is checked like `get_file_info` (confinement, regular file, no links), and names containing line breaks are skipped.
+Files are examined in relative-path order, and each list holds the first 10 matching files. A list is marked truncated when an 11th file matches. Only format fixes report a total; for the other two lists reading stops once both are truncated, so the remaining candidates are not read. During the first computation, format fixes are returned at once and the other lists as they are found, with `state` `computing`. A list never contains a file the index no longer holds: a file renamed or moved since the lists were computed is left out at once. When the index changes during a computation, that computation is abandoned and a new one starts from the current index once the changes settle; capture dates already read are reused, so during a long first computation the next files appear a few seconds after the listed ones are renamed. Lists are computed on a separate thread, never during directory traversal. The first computation runs after the first successful pass in this process; after that, the lists are recomputed about 2 s after each full pass or index change settles (at most 10 s during a continuous burst). One persistent `exiftool -stay_open` process reads files in batches, and results are cached in memory by path, size and modification time, so unchanged files are not read again. Before each read, the path is checked like `get_file_info` (confinement, regular file, no links), and names containing line breaks are skipped.
 
-`get_rename_candidates(root_id)` returns:
+`get_rename_candidates()` returns:
 
 | Field | Meaning |
 | --- | --- |
-| `root_id` | The requested root. |
 | `state` | `pending` (not computed yet, e.g. during the first pass), `computing`, `ready`, or `unavailable` (exiftool cannot run or computation failed; see `error`). |
 | `index_revision`, `computed_revision` | The index revision now and the revision the lists were computed from (`null` before the first computation). |
 | `current` | True only when the lists are `ready`, the root is verified and no index change is waiting to be applied. |
-| `verified` | True when the root's index state is `ready` or `reconciling`, that is when it has `verified_at`. |
+| `verified` | True when the index state is `ready` or `reconciling`, that is when it has `verified_at`. |
 | `rename_candidates` | Up to 10 entries with `relative_path`, `proposed_name`, `capture_time` (local, ISO 8601 without offset) and `source_tag` (the exiftool `group:tag` the date came from). |
 | `rename_candidates_truncated` | More files qualify than are listed. |
 | `misplaced` | Up to 10 entries with `relative_path`, `capture_time`, `source_tag` (`filename` for a date taken from the name's prefix) and either `expected_folder` (`yyyy/MM`, month folders) or `allowed_months` (two `yyyy/MM` values, event folders). |
@@ -222,7 +220,7 @@ Files are examined in relative-path order, and each list holds the first 10 matc
 | `format_fixes_total` | The number of format fixes in the root. |
 | `error` | A root-relative explanation when `state` is `unavailable`, otherwise `null`. |
 
-If exiftool is missing, this tool reports `unavailable` (still with format fixes), and `rename_media_file` refuses renames that need a capture date; indexing and every other tool keep working. Unknown roots fail explicitly. Lists may briefly mention a file that was just renamed or deleted; `rename_media_file` revalidates the live filesystem and never overwrites.
+If exiftool is missing, this tool reports `unavailable` (still with format fixes), and `rename_media_file` refuses renames that need a capture date; indexing and every other tool keep working. Lists may briefly mention a file that was just renamed or deleted; `rename_media_file` revalidates the live filesystem and never overwrites.
 
 ### Naming rules for rename_media_file
 

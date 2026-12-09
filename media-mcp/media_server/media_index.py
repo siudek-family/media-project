@@ -56,7 +56,6 @@ class ExcludedDirectory:
 
 @dataclass(frozen=True)
 class MediaIndexDiagnostic:
-    root_id: str
     relative_path: str
     code: str
     message: str

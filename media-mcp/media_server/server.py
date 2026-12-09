@@ -112,46 +112,40 @@ def _get_media_index() -> MediaIndexReconciler:
 
 
 @_tool
-def list_configured_roots() -> str:
-    """List configured media-root identifiers without revealing host paths."""
-    return json.dumps(_get_media_service().configured_roots())
-
-
-@_tool
-def get_file_info(root_id: str, relative_path: str) -> str:
+def get_file_info(relative_path: str) -> str:
     """Read basic metadata for one regular media file."""
-    return json.dumps(_get_media_service().get_file_info(root_id, relative_path), ensure_ascii=False)
+    return json.dumps(_get_media_service().get_file_info(relative_path), ensure_ascii=False)
 
 
 @_tool
-def compute_checksum(root_id: str, relative_path: str) -> str:
+def compute_checksum(relative_path: str) -> str:
     """Calculate the SHA-256 checksum of one media file."""
-    return _get_media_service().compute_checksum(root_id, relative_path)
+    return _get_media_service().compute_checksum(relative_path)
 
 
 @_tool
-def create_inventory(root_id: str) -> str:
+def create_inventory() -> str:
     """Create missing per-file JSON inventory records in the catalog."""
-    return json.dumps(_get_media_service().create_inventory(root_id))
+    return json.dumps(_get_media_service().create_inventory())
 
 
-def _capture_date(root_id: str, relative_path: str) -> CaptureDate | None:
+def _capture_date(relative_path: str) -> CaptureDate | None:
     """The capture date of one file for the rename check, from the shared cache or one exiftool read (design D5)."""
     if capture_dates is None:
         raise NamingRuleViolation("Metadata reading is unavailable: the capture date reader is not running.")
     try:
-        return capture_dates.capture_date_of(root_id, relative_path)
+        return capture_dates.capture_date_of(relative_path)
     except ExiftoolUnavailable as error:
         raise NamingRuleViolation(f"Metadata reading is unavailable: {error}") from error
     except ExiftoolFailed as error:
         raise NamingRuleViolation(f"Reading the capture date of {relative_path} failed: {error}") from error
 
 
-def _check_rename(root_id: str, source: str, destination: str) -> None:
+def _check_rename(source: str, destination: str) -> None:
     """Refuse a rename that breaks the dated library's naming rule (design D4); other renames pass unchanged."""
     service = _get_media_service()
     folder = source.rsplit("/", 1)[0] if "/" in source else ""
-    rule = required_name(source, lambda: _capture_date(root_id, source), lambda: service.folder_entry_names(root_id, folder))
+    rule = required_name(source, lambda: _capture_date(source), lambda: service.folder_entry_names(folder))
     if rule is None:
         return
     destination_folder, _, destination_name = destination.rpartition("/")
@@ -160,61 +154,61 @@ def _check_rename(root_id: str, source: str, destination: str) -> None:
         raise NamingRuleViolation(f"In the dated library {source} may only be renamed to its normalized name: {expected_path}")
 
 
-def _mutate_media_file(operation: Literal["rename", "move"], root_id: str, source_path: str, destination_path: str) -> str:
+def _mutate_media_file(operation: Literal["rename", "move"], source_path: str, destination_path: str) -> str:
     service, coordinator = _get_media_service(), _get_media_index()
     source = service._parse_relative_path(source_path).as_posix()
     if operation == "rename":
-        _check_rename(root_id, source, service._parse_relative_path(destination_path).as_posix())
-        destination = service.rename_media_file(root_id, source_path, destination_path)
+        _check_rename(source, service._parse_relative_path(destination_path).as_posix())
+        destination = service.rename_media_file(source_path, destination_path)
     else:
-        destination = service.move_media_file(root_id, source_path, destination_path)
-    coordinator.acknowledge_mutation(root_id, source, destination)
+        destination = service.move_media_file(source_path, destination_path)
+    coordinator.acknowledge_mutation(source, destination)
     return destination
 
 
 @_tool
-def rename_media_file(root_id: str, source_path: str, destination_path: str) -> str:
+def rename_media_file(source_path: str, destination_path: str) -> str:
     """Rename one regular file within its existing directory.
 
     In yyyy/MM folders and event folders one level below them, only the file's normalized name (as get_rename_candidates
     proposes it) is accepted, checked against the capture date; files directly in a yyyy folder or nested deeper cannot
     be renamed yet. Elsewhere any name is accepted. Never overwrites.
     """
-    return _mutate_media_file("rename", root_id, source_path, destination_path)
+    return _mutate_media_file("rename", source_path, destination_path)
 
 
 @_tool
-def move_media_file(root_id: str, source_path: str, destination_path: str) -> str:
-    """Move one regular file to another existing directory in the same root."""
-    return _mutate_media_file("move", root_id, source_path, destination_path)
+def move_media_file(source_path: str, destination_path: str) -> str:
+    """Move one regular file to another existing directory of the media root."""
+    return _mutate_media_file("move", source_path, destination_path)
 
 
 @_tool
-def get_media_index_status(root_id: str) -> str:
+def get_media_index_status() -> str:
     """Read in-memory index activity, count, revision, freshness, and root-relative errors."""
-    return json.dumps(_get_media_index().view.status(root_id), ensure_ascii=False)
+    return json.dumps(_get_media_index().view.status(), ensure_ascii=False)
 
 
 @_tool
-def get_media_stats(root_id: str) -> str:
-    """Summarize one root from the in-memory index: file and byte totals, media totals, per-kind and per-extension counts,
+def get_media_stats() -> str:
+    """Summarize the media root from the in-memory index: file and byte totals, media totals, per-kind and per-extension counts,
     with the index freshness fields; numbers are partial until the state is ready or reconciling."""
-    return json.dumps(_get_media_index().view.stats(root_id), ensure_ascii=False)
+    return json.dumps(_get_media_index().view.stats(), ensure_ascii=False)
 
 
 @_tool
-def get_rename_candidates(root_id: str) -> str:
+def get_rename_candidates() -> str:
     """Propose normalized date-based names (yyyyMMdd-HHmmss.<stem with spaces as _>.<lower-case ext>) for up to 10 files in
     yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool; list up to 10 files
     whose date is not allowed in their folder; and list up to 10 already prefixed files that are not yet normalized
     (format_fixes, with format_fixes_total counting all of them).
 
     Read-only: nothing is renamed; use rename_media_file to apply a proposal or format fix. Lists are current only when
-    `current` is true; they are computed after the root's first successful index pass.
+    `current` is true; they are computed after the first successful index pass.
     """
     if rename_candidates is None:
         raise MediaConfigurationError("Rename candidates are not running.")
-    return json.dumps(rename_candidates.candidates(root_id), ensure_ascii=False)
+    return json.dumps(rename_candidates.candidates(), ensure_ascii=False)
 
 
 class HttpOptions(NamedTuple):

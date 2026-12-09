@@ -4,10 +4,10 @@ usage: python drive.py <pkg_dir> happy|startup
 """
 import asyncio
 import json
-import time
 import struct
 import subprocess
 import sys
+import time
 import zlib
 from pathlib import Path
 
@@ -67,95 +67,103 @@ def full_pass_ran(before: dict, after: dict) -> bool | None:
     return None
 
 
+def image_files(stats: dict) -> int | None:
+    return stats.get("by_kind", {}).get("image", {}).get("files")
+
+
 async def happy(pkg: Path, sb: Path) -> None:
-    for d in ["media/alpha/sub", "media/zeta", "media/dated/2020/05/event", "catalog"]:
-        (sb / d).mkdir(parents=True, exist_ok=True)
-    (sb / "media/alpha/photo.jpg").write_bytes(b"image-data")
-    (sb / "media/zeta/clip.mp4").write_bytes(b"video")
+    media = sb / "media"
+    for d in ["alpha/sub", "zeta", "2020/05/event"]:
+        (media / d).mkdir(parents=True, exist_ok=True)
+    (sb / "catalog").mkdir(exist_ok=True)
+    (media / "alpha/photo.jpg").write_bytes(b"image-data")
+    (media / "zeta/clip.mp4").write_bytes(b"video")
     # rename candidates: one to name, one misplaced, one already normalized, one without a date
-    dated_png(sb / "media/dated/2020/05/IMG_1.PNG", "2020:05:12 14:30:15")
-    dated_png(sb / "media/dated/2020/05/IMG_2.png", "2019:03:02 10:00:00")
-    dated_png(sb / "media/dated/2020/05/20200501-000000.done.png", "2020:05:01 00:00:00")
-    dated_png(sb / "media/dated/2020/05/nodate.png", None)
+    dated_png(media / "2020/05/IMG_1.PNG", "2020:05:12 14:30:15")
+    dated_png(media / "2020/05/IMG_2.png", "2019:03:02 10:00:00")
+    dated_png(media / "2020/05/20200501-000000.done.png", "2020:05:01 00:00:00")
+    dated_png(media / "2020/05/nodate.png", None)
     # naming rules: a format fix, an event-folder file from the next month, a file in the reserved year zone
-    dated_png(sb / "media/dated/2020/05/20200502-000000.to do.PNG", None)
-    dated_png(sb / "media/dated/2020/05/event/IMG 3.png", "2020:06:01 09:00:00")
-    dated_png(sb / "media/dated/2020/IMG_0.png", "2020:01:01 00:00:00")
-    write_config(pkg, {
-        # zeta first on purpose: listing must still be sorted
-        "media_roots": {"zeta": str(sb / "media/zeta"), "alpha": str(sb / "media/alpha"), "dated": str(sb / "media/dated")},
-        "catalog_root": str(sb / "catalog"),
-        "index": index_settings(pkg),
-    })
+    dated_png(media / "2020/05/20200502-000000.to do.PNG", None)
+    dated_png(media / "2020/05/event/IMG 3.png", "2020:06:01 09:00:00")
+    dated_png(media / "2020/IMG_0.png", "2020:01:01 00:00:00")
+    write_config(pkg, {"media_root": str(media), "catalog_root": str(sb / "catalog"), "index": index_settings(pkg)})
     params = StdioServerParameters(command=PY, args=["-c", LAUNCH], cwd=str(pkg))
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            await call(session, "list_configured_roots")
-            await call(session, "get_media_stats", root_id="alpha")
-            await call(session, "get_file_info", root_id="alpha", relative_path="photo.jpg")
-            await call(session, "compute_checksum", root_id="alpha", relative_path="photo.jpg")
-            await call(session, "create_inventory", root_id="alpha")
-            await call(session, "rename_media_file", root_id="alpha", source_path="photo.jpg", destination_path="renamed.jpg")
-            await call(session, "move_media_file", root_id="alpha", source_path="renamed.jpg", destination_path="sub/renamed.jpg")
+            print("[tools]", sorted(tool.name for tool in (await session.list_tools()).tools))
+            await call(session, "get_media_stats")
+            await call(session, "get_file_info", relative_path="alpha/photo.jpg")
+            await call(session, "compute_checksum", relative_path="alpha/photo.jpg")
+            await call(session, "create_inventory")
+            print("[catalog]", sorted(path.relative_to(sb / "catalog").as_posix() for path in (sb / "catalog").rglob("*.json")))
+            await call(session, "rename_media_file", source_path="alpha/photo.jpg", destination_path="alpha/renamed.jpg")
+            await call(session, "move_media_file", source_path="alpha/renamed.jpg", destination_path="alpha/sub/renamed.jpg")
             for _ in range(50):
-                status = json.loads((await session.call_tool("get_media_index_status", {"root_id": "alpha"})).content[0].text)
+                status = json.loads((await session.call_tool("get_media_index_status", {})).content[0].text)
                 if ready(status):
                     break
                 await asyncio.sleep(0.1)
-            await call(session, "get_media_index_status", root_id="alpha")
-            await call(session, "get_media_stats", root_id="alpha")
-            await call(session, "get_media_stats", root_id="zeta")
-            # external change: a light pass (or, before light passes, the next periodic full pass) must find a new file
-            before = json.loads((await session.call_tool("get_media_index_status", {"root_id": "alpha"})).content[0].text)
-            (sb / "media/alpha/sub/external.jpg").write_bytes(b"live")
+            await call(session, "get_media_index_status")
+            await call(session, "get_media_stats")
+            # external change: a light pass must find a new file
+            before = json.loads((await session.call_tool("get_media_stats", {})).content[0].text)
+            (media / "alpha/sub/external.jpg").write_bytes(b"live")
             started = time.monotonic()
             for _ in range(100):
-                stats = json.loads((await session.call_tool("get_media_stats", {"root_id": "alpha"})).content[0].text)
-                if stats.get("by_kind", {}).get("image", {}).get("files") == 2:
+                stats = json.loads((await session.call_tool("get_media_stats", {})).content[0].text)
+                if image_files(stats) == image_files(before) + 1:
                     break
                 await asyncio.sleep(0.1)
-            print(f"[external probe] found={stats.get('by_kind', {}).get('image', {}).get('files') == 2} "
+            print(f"[external probe] found={image_files(stats) == image_files(before) + 1} "
                   f"seconds={time.monotonic() - started:.1f} full_pass_ran={full_pass_ran(before, stats)}")
-            await call(session, "get_media_stats", root_id="alpha")
+            await call(session, "get_media_stats")
             # rename candidates: wait for the first computation after the verified pass
             for _ in range(100):
-                text = (await session.call_tool("get_rename_candidates", {"root_id": "dated"})).content[0].text
+                text = (await session.call_tool("get_rename_candidates", {})).content[0].text
                 if json.loads(text).get("current"):
                     break
                 await asyncio.sleep(0.1)
-            await call(session, "get_rename_candidates", root_id="dated")
+            await call(session, "get_rename_candidates")
             # refused: wrong date, free-form name, reserved zone
-            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/IMG_1.PNG",
-                       destination_path="2020/05/20200512-120000.IMG_1.png")
-            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/IMG_1.PNG",
-                       destination_path="2020/05/holiday.png")
-            await call(session, "rename_media_file", root_id="dated", source_path="2020/IMG_0.png",
-                       destination_path="2020/20200101-000000.IMG_0.png")
+            await call(session, "rename_media_file", source_path="2020/05/IMG_1.PNG", destination_path="2020/05/20200512-120000.IMG_1.png")
+            await call(session, "rename_media_file", source_path="2020/05/IMG_1.PNG", destination_path="2020/05/holiday.png")
+            await call(session, "rename_media_file", source_path="2020/IMG_0.png", destination_path="2020/20200101-000000.IMG_0.png")
             # accepted: the proposal, the event-folder proposal and the format fix
-            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/IMG_1.PNG",
-                       destination_path="2020/05/20200512-143015.IMG_1.png")
-            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/event/IMG 3.png",
-                       destination_path="2020/05/event/20200601-090000.IMG_3.png")
-            await call(session, "rename_media_file", root_id="dated", source_path="2020/05/20200502-000000.to do.PNG",
-                       destination_path="2020/05/20200502-000000.to_do.png")
+            await call(session, "rename_media_file", source_path="2020/05/IMG_1.PNG", destination_path="2020/05/20200512-143015.IMG_1.png")
+            await call(
+                session,
+                "rename_media_file",
+                source_path="2020/05/event/IMG 3.png",
+                destination_path="2020/05/event/20200601-090000.IMG_3.png",
+            )
+            await call(
+                session,
+                "rename_media_file",
+                source_path="2020/05/20200502-000000.to do.PNG",
+                destination_path="2020/05/20200502-000000.to_do.png",
+            )
             for _ in range(100):
-                candidates = json.loads((await session.call_tool("get_rename_candidates", {"root_id": "dated"})).content[0].text)
+                candidates = json.loads((await session.call_tool("get_rename_candidates", {})).content[0].text)
                 if candidates.get("current") and not candidates.get("rename_candidates") and not candidates.get("format_fixes"):
                     break
                 await asyncio.sleep(0.1)
-            await call(session, "get_rename_candidates", root_id="dated")
-            # probes
-            await call(session, "get_rename_candidates", root_id="nope")
+            await call(session, "get_rename_candidates")
+            # probes: a stray root identifier is ignored, the former listing tool is gone, paths stay confined
             await call(session, "get_media_stats", root_id="nope")
-            await call(session, "get_file_info", root_id="alpha", relative_path="../zeta/clip.mp4")
-            await call(session, "move_media_file", root_id="alpha", source_path="sub/renamed.jpg", destination_path="/etc/x.jpg")
-            # remove a root directory while the server runs
-            (sb / "media/zeta/clip.mp4").unlink()
-            (sb / "media/zeta").rmdir()
-            await call(session, "get_media_stats", root_id="zeta")
-            await call(session, "get_file_info", root_id="zeta", relative_path="clip.mp4")
+            await call(session, "get_rename_candidates", root_id="nope")
             await call(session, "list_configured_roots")
+            await call(session, "get_file_info", relative_path="../catalog/alpha/photo.jpg.json")
+            await call(session, "move_media_file", source_path="alpha/sub/renamed.jpg", destination_path="/etc/x.jpg")
+            # remove a folder, then the whole root, while the server runs
+            (media / "zeta/clip.mp4").unlink()
+            (media / "zeta").rmdir()
+            await call(session, "get_file_info", relative_path="zeta/clip.mp4")
+            media.rename(sb / "media-gone")
+            await call(session, "get_file_info", relative_path="alpha/sub/renamed.jpg")
+            await call(session, "get_media_stats")
+            (sb / "media-gone").rename(media)
 
 
 def startup(pkg: Path, sb: Path) -> None:
@@ -165,30 +173,27 @@ def startup(pkg: Path, sb: Path) -> None:
     if not (sb / "link").exists():
         (sb / "link").symlink_to(sb / "ok", target_is_directory=True)
     cat = str(sb / "cat")
+    ok = str(sb / "ok")
     cases = {
-        "roots-is-list": {"media_roots": [], "catalog_root": cat},
-        "roots-empty": {"media_roots": {}, "catalog_root": cat},
-        "empty-id": {"media_roots": {"": str(sb / "ok")}, "catalog_root": cat},
-        "path-not-string": {"media_roots": {"family": 42}, "catalog_root": cat},
-        "relative-root": {"media_roots": {"family": "media"}, "catalog_root": cat},
-        "missing-root": {"media_roots": {"family": str(sb / "missing")}, "catalog_root": cat},
-        "file-root": {"media_roots": {"family": str(sb / "afile")}, "catalog_root": cat},
-        "symlink-root": {"media_roots": {"family": str(sb / "link")}, "catalog_root": cat},
-        "2nd-root-missing": {"media_roots": {"a": str(sb / "ok"), "b": str(sb / "missing")}, "catalog_root": cat},
-        "catalog-in-root": {"media_roots": {"family": str(sb)}, "catalog_root": cat},
-        "unknown-index-key": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
-                              "index": {"database_path": str(sb / "state/db.sqlite3")}},
-        "bad-interval": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
-                         "index": {"reconcile_interval_seconds": 0}},
-        "bad-light-interval": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat,
-                               "index": {"light_pass_interval_seconds": 0}},
-        "bad-timezone": {"media_roots": {"family": str(sb / "ok")}, "catalog_root": cat, "timezone": "Mars/Olympus"},
+        "former-media-roots": {"media_roots": {"family": ok}, "catalog_root": cat},
+        "root-is-object": {"media_root": {"family": ok}, "catalog_root": cat},
+        "root-is-list": {"media_root": [ok], "catalog_root": cat},
+        "root-not-string": {"media_root": 42, "catalog_root": cat},
+        "root-empty": {"media_root": "", "catalog_root": cat},
+        "relative-root": {"media_root": "media", "catalog_root": cat},
+        "missing-root": {"media_root": str(sb / "missing"), "catalog_root": cat},
+        "file-root": {"media_root": str(sb / "afile"), "catalog_root": cat},
+        "symlink-root": {"media_root": str(sb / "link"), "catalog_root": cat},
+        "catalog-in-root": {"media_root": str(sb), "catalog_root": cat},
+        "unknown-index-key": {"media_root": ok, "catalog_root": cat, "index": {"database_path": str(sb / "state/db.sqlite3")}},
+        "bad-interval": {"media_root": ok, "catalog_root": cat, "index": {"reconcile_interval_seconds": 0}},
+        "bad-light-interval": {"media_root": ok, "catalog_root": cat, "index": {"light_pass_interval_seconds": 0}},
+        "bad-timezone": {"media_root": ok, "catalog_root": cat, "timezone": "Mars/Olympus"},
     }
     for name, data in cases.items():
         write_config(pkg, data)
-        proc = subprocess.run([PY, "-c", LAUNCH], cwd=pkg, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=20)
-        err = [l for l in proc.stderr.splitlines() if not l.startswith("[server module]")]
+        proc = subprocess.run([PY, "-c", LAUNCH], cwd=pkg, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        err = [line for line in proc.stderr.splitlines() if not line.startswith("[server module]")]
         print(f"{name:22} exit={proc.returncode} {' | '.join(err)[-300:]}")
 
 

@@ -5,11 +5,12 @@ import pytest
 
 from media_server.config import load_media_service, parse_media_configuration
 from media_server.errors import MediaConfigurationError
+from media_server.media_root import MediaRoot
 from media_server.normalization import LocalTimeCamera
 
 
 def _write_config(config_path: Path, media_root: Path, catalog_root: Path) -> None:
-    config_path.write_text(json.dumps({"media_roots": {"family": str(media_root)}, "catalog_root": str(catalog_root)}), encoding="utf-8")
+    config_path.write_text(json.dumps({"media_root": str(media_root), "catalog_root": str(catalog_root)}), encoding="utf-8")
 
 
 def test_loads_valid_config_with_existing_directories(tmp_path: Path) -> None:
@@ -17,22 +18,22 @@ def test_loads_valid_config_with_existing_directories(tmp_path: Path) -> None:
     media_root.mkdir()
     catalog_root = tmp_path / "catalog"
     catalog_root.mkdir()
+    (media_root / "photo.jpg").write_bytes(b"photo")
     config_path = tmp_path / "config.json"
     _write_config(config_path, media_root, catalog_root)
 
     service = load_media_service(config_path)
 
-    assert service.configured_roots() == [{"root_id": "family"}]
+    assert service.get_file_info("photo.jpg")["size_bytes"] == 5
 
 
 def test_parses_paths_without_requiring_existing_directories(tmp_path: Path) -> None:
     media_root = tmp_path / "media"
     catalog_root = tmp_path / "catalog"
 
-    config = parse_media_configuration({"media_roots": {"family": str(media_root)}, "catalog_root": str(catalog_root)})
+    config = parse_media_configuration({"media_root": str(media_root), "catalog_root": str(catalog_root)})
 
-    assert config.libraries.paths() == [media_root]
-    assert config.libraries.ids() == ["family"]
+    assert config.media_root == MediaRoot(media_root)
     assert config.inventory_dir == catalog_root
 
 
@@ -40,13 +41,15 @@ def test_parses_paths_without_requiring_existing_directories(tmp_path: Path) -> 
     ("data", "message"),
     [
         ([], "must contain exactly"),
-        ({"media_roots": {"family": "/media"}}, "must contain exactly"),
-        ({"media_roots": {}, "catalog_root": "/catalog", "extra": True}, "must contain exactly"),
-        ({"media_roots": [], "catalog_root": "/catalog"}, "must be a JSON object"),
-        ({"media_roots": {}, "catalog_root": "/catalog"}, "No media roots"),
-        ({"media_roots": {"": "/media"}, "catalog_root": "/catalog"}, "non-empty string identifier"),
-        ({"media_roots": {"family": 42}, "catalog_root": "/catalog"}, "string path"),
-        ({"media_roots": {"family": "/media"}, "catalog_root": None}, "'catalog_root' must be a string path"),
+        ({"media_root": "/media"}, "must contain exactly"),
+        ({"media_root": "/media", "catalog_root": "/catalog", "extra": True}, "must contain exactly"),
+        ({"media_roots": {"family": "/media"}, "catalog_root": "/catalog"}, "'media_roots' was replaced by 'media_root'"),
+        ({"media_roots": {"family": "/media"}, "media_root": "/media", "catalog_root": "/catalog"}, "replaced by 'media_root'"),
+        ({"media_root": {"family": "/media"}, "catalog_root": "/catalog"}, "'media_root' must be a non-empty string path"),
+        ({"media_root": ["/media"], "catalog_root": "/catalog"}, "'media_root' must be a non-empty string path"),
+        ({"media_root": 42, "catalog_root": "/catalog"}, "'media_root' must be a non-empty string path"),
+        ({"media_root": "", "catalog_root": "/catalog"}, "'media_root' must be a non-empty string path"),
+        ({"media_root": "/media", "catalog_root": None}, "'catalog_root' must be a string path"),
     ],
 )
 def test_rejects_invalid_configuration_structure(data: object, message: str) -> None:
@@ -54,13 +57,15 @@ def test_rejects_invalid_configuration_structure(data: object, message: str) -> 
         parse_media_configuration(data)
 
 
-def test_loader_rejects_empty_media_roots(tmp_path: Path) -> None:
+def test_loader_rejects_former_media_roots(tmp_path: Path) -> None:
+    media_root = tmp_path / "media"
+    media_root.mkdir()
     catalog_root = tmp_path / "catalog"
     catalog_root.mkdir()
     config_path = tmp_path / "config.json"
-    config_path.write_text(json.dumps({"media_roots": {}, "catalog_root": str(catalog_root)}), encoding="utf-8")
+    config_path.write_text(json.dumps({"media_roots": {"family": str(media_root)}, "catalog_root": str(catalog_root)}), encoding="utf-8")
 
-    with pytest.raises(MediaConfigurationError, match="No media roots"):
+    with pytest.raises(MediaConfigurationError, match="replaced by 'media_root'"):
         load_media_service(config_path)
 
 
@@ -82,7 +87,7 @@ def test_fails_fast_when_configured_directory_is_missing(tmp_path: Path, missing
 
 
 def test_index_defaults_and_overrides(tmp_path: Path) -> None:
-    data = {"media_roots": {"family": str(tmp_path / "media")}, "catalog_root": str(tmp_path / "catalog")}
+    data = {"media_root": str(tmp_path / "media"), "catalog_root": str(tmp_path / "catalog")}
     index = parse_media_configuration(data).index
     assert (index.reconcile_interval_seconds, index.light_pass_interval_seconds) == (600, 30)
     for settings in [{}, {"reconcile_interval_seconds": 0.25}, {"light_pass_interval_seconds": 5}]:
@@ -107,12 +112,12 @@ INVALID_INTERVALS = [True, False, None, "60", 0, -1, float("inf"), float("nan"),
 )
 def test_rejects_invalid_index_settings(settings: object) -> None:
     with pytest.raises(MediaConfigurationError, match="index"):
-        parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "index": settings})
+        parse_media_configuration({"media_root": "/media", "catalog_root": "/catalog", "index": settings})
 
 
 def test_unknown_index_key_error_names_both_accepted_keys() -> None:
     with pytest.raises(MediaConfigurationError, match="'reconcile_interval_seconds' and 'light_pass_interval_seconds'"):
-        parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "index": {"database_path": "x"}})
+        parse_media_configuration({"media_root": "/media", "catalog_root": "/catalog", "index": {"database_path": "x"}})
 
 
 def test_loading_creates_no_index_state(tmp_path: Path) -> None:
@@ -126,7 +131,7 @@ def test_loading_creates_no_index_state(tmp_path: Path) -> None:
 
 
 def test_timezone_defaults_to_warsaw_and_accepts_iana_names() -> None:
-    data = {"media_roots": {"family": "/media"}, "catalog_root": "/catalog"}
+    data = {"media_root": "/media", "catalog_root": "/catalog"}
     assert parse_media_configuration(data).timezone.key == "Europe/Warsaw"
     assert parse_media_configuration({**data, "timezone": "America/New_York"}).timezone.key == "America/New_York"
 
@@ -134,11 +139,11 @@ def test_timezone_defaults_to_warsaw_and_accepts_iana_names() -> None:
 @pytest.mark.parametrize("value", ["Mars/Olympus", "../etc/passwd", "", 1, None, True, ["Europe/Warsaw"]])
 def test_rejects_invalid_timezone(value: object) -> None:
     with pytest.raises(MediaConfigurationError, match="timezone"):
-        parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "timezone": value})
+        parse_media_configuration({"media_root": "/media", "catalog_root": "/catalog", "timezone": value})
 
 
 def test_local_time_cameras_default_to_empty_and_are_normalized() -> None:
-    data = {"media_roots": {"family": "/media"}, "catalog_root": "/catalog"}
+    data = {"media_root": "/media", "catalog_root": "/catalog"}
     assert parse_media_configuration(data).local_time_cameras == frozenset()
     cameras = [{"make": " NIKON ", "model": "COOLPIX S3"}, {"make": "Canon", "model": "PowerShot A95"}]
     config = parse_media_configuration({**data, "quicktime_local_time": cameras})
@@ -162,7 +167,7 @@ def test_local_time_cameras_default_to_empty_and_are_normalized() -> None:
 )
 def test_rejects_invalid_local_time_cameras(value: object) -> None:
     with pytest.raises(MediaConfigurationError, match="quicktime_local_time"):
-        parse_media_configuration({"media_roots": {"family": "/media"}, "catalog_root": "/catalog", "quicktime_local_time": value})
+        parse_media_configuration({"media_root": "/media", "catalog_root": "/catalog", "quicktime_local_time": value})
 
 
 def test_loader_carries_local_time_cameras_to_the_service(tmp_path: Path) -> None:
@@ -170,10 +175,6 @@ def test_loader_carries_local_time_cameras_to_the_service(tmp_path: Path) -> Non
     media.mkdir()
     catalog.mkdir()
     config_path = tmp_path / "config.json"
-    data = {
-        "media_roots": {"family": str(media)},
-        "catalog_root": str(catalog),
-        "quicktime_local_time": [{"make": "NIKON", "model": "COOLPIX S3"}],
-    }
+    data = {"media_root": str(media), "catalog_root": str(catalog), "quicktime_local_time": [{"make": "NIKON", "model": "COOLPIX S3"}]}
     config_path.write_text(json.dumps(data), encoding="utf-8")
     assert load_media_service(config_path).local_time_cameras == {LocalTimeCamera("nikon", "coolpix s3")}
