@@ -18,8 +18,8 @@ from zoneinfo import ZoneInfo
 
 from media_server.errors import NamingRuleViolation
 
-LIST_LIMIT = 10
-LOOKUP_BATCH = 20
+LIST_LIMIT = 20
+LOOKUP_BATCH = 40
 
 # Dated zones (design D1): directly in a root-level yyyy/MM folder, or directly in one event folder below it.
 _DATED_PATH = re.compile(r"(\d{4})/(0[1-9]|1[0-2])/(?:([^/]+)/)?([^/]+)")
