@@ -14,7 +14,7 @@ from media_server.media_index import FileMetadata, summarize_extensions
 
 
 class KnowledgeBase:
-    """The knowledge of every root. Changed only by the reconciler thread through `dispatch`; queried from any thread."""
+    """The knowledge of every root. Changed only by the reconciler thread through `handle`; queried from any thread."""
 
     def __init__(self, root_ids: list[str]) -> None:
         self._roots = {root_id: RootKnowledge(root_id) for root_id in root_ids}
@@ -30,7 +30,7 @@ class KnowledgeBase:
             raise MediaConfigurationError(f"Unknown media root: {root_id}")
         return self._roots[root_id]
 
-    def dispatch(self, root_id: str, message: KnowledgeMessage) -> list[KnowledgeEvent]:
+    def handle(self, root_id: str, message: KnowledgeMessage) -> list[KnowledgeEvent]:
         with self._lock:
             events = self._root(root_id).handle(message)
         if any(notifies_listeners(event) for event in events):

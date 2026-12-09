@@ -193,7 +193,7 @@ async def test_mutation_acknowledgment_does_not_block_status(
 def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.MonkeyPatch) -> None:
     view = KnowledgeBase(["family"])
     records = (FileMetadata("z.mov", "z.mov", 1, "now"), FileMetadata("a.jpg", "nested/a.jpg", 2, "now"), FileMetadata("b", "b", 3, "now"))
-    view.dispatch("family", FilesObserved(records, 0))
+    view.handle("family", FilesObserved(records, 0))
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=view))
     monkeypatch.setattr(Path, "stat", lambda *args, **kwargs: pytest.fail("Query must not read filesystem"))
     stats = json.loads(server.get_media_stats("family"))
@@ -209,7 +209,7 @@ def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.
     status_keys = {"root_id", "record_count", "revision", "state", "errors"}
     assert set(json.loads(server.get_media_index_status("family"))) == status_keys
     assert set(stats) == status_keys | {"total", "media", "by_kind", "by_extension", "other_extensions"}
-    view.dispatch("family", PassCompleted(0, "historical"))
+    view.handle("family", PassCompleted(0, "historical"))
     ready = {"name": "ready", "verified_at": "historical", "lists_checked_at": "historical"}
     assert json.loads(server.get_media_index_status("family"))["state"] == ready
     error = MediaIndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
@@ -219,7 +219,7 @@ def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.
         ({"name": "scanning"}, PassStarted()),
         ({"name": "error"}, PassFailed(error)),
     ):
-        view.dispatch("family", message)
+        view.handle("family", message)
         for tool in (server.get_media_index_status, server.get_media_stats):
             status = json.loads(tool("family"))
             assert status["state"] == state
