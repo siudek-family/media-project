@@ -67,7 +67,7 @@ The capture date and time SHALL be local wall-clock time. Values without an offs
 - **THEN** the capture month is June 2020
 
 #### Scenario: Listed camera keeps its local video time
-- **WHEN** `quicktime_local_time` lists make `NIKON` and model `COOLPIX S3`, and a video with that make and model has only QuickTime `CreateDate` `2006:12:31 23:52:57`
+- **WHEN** `quicktime_local_time` lists make `NIKON DIGITAL CAMERA` and model `S3`, and a video with that make and model has only QuickTime `CreateDate` `2006:12:31 23:52:57`
 - **THEN** the capture time is 2006-12-31 23:52:57 and the file is not misplaced in `2006/12`
 
 #### Scenario: Listed camera, MediaCreateDate fallback
@@ -75,11 +75,11 @@ The capture date and time SHALL be local wall-clock time. Values without an offs
 - **THEN** the capture time is 2006-12-31 23:52:57
 
 #### Scenario: Camera matching ignores case and surrounding spaces
-- **WHEN** `quicktime_local_time` lists make `Nikon` and model `COOLPIX S3`, and the file reports make `NIKON ` and model `coolpix s3`
+- **WHEN** `quicktime_local_time` lists make `Nikon Digital Camera` and model `S3`, and the file reports make `NIKON DIGITAL CAMERA ` and model `s3`
 - **THEN** the file's QuickTime dates are used as written
 
 #### Scenario: Unlisted camera is still converted
-- **WHEN** `quicktime_local_time` lists only make `NIKON` and model `COOLPIX S3`, and a video reports make `NIKON` and model `COOLPIX S10`, or reports no make or model
+- **WHEN** `quicktime_local_time` lists only make `NIKON DIGITAL CAMERA` and model `S3`, and a video reports make `NIKON DIGITAL CAMERA` and model `S10`, or reports no make or model
 - **THEN** its QuickTime `CreateDate` is converted from UTC to the configured time zone
 
 #### Scenario: Other tags are unaffected
@@ -415,7 +415,7 @@ The configuration SHALL accept an optional top-level `quicktime_local_time`: a l
 - **THEN** the server starts and converts QuickTime dates of every camera from UTC
 
 #### Scenario: Valid list
-- **WHEN** `quicktime_local_time` is `[{"make": "NIKON", "model": "COOLPIX S3"}]`
+- **WHEN** `quicktime_local_time` is `[{"make": "NIKON DIGITAL CAMERA", "model": "S3"}]`
 - **THEN** the server starts and treats QuickTime dates of that camera as local time
 
 #### Scenario: Malformed list

@@ -245,35 +245,37 @@ def test_configured_zone_is_used_for_conversion() -> None:
     assert capture_date({"QuickTime:CreateDate": "2020:05:12 12:30:15"}, zone).time == datetime(2020, 5, 12, 8, 30, 15)
 
 
-NIKON_S3 = frozenset({LocalTimeCamera("NIKON", "COOLPIX S3")})
+# The make and model a real Coolpix S3 video reports: `exiftool -a -G1 -Make -Model DSCN1853.MOV`.
+NIKON_S3 = frozenset({LocalTimeCamera("NIKON DIGITAL CAMERA", "S3")})
 
 
 def test_listed_camera_keeps_its_local_video_time() -> None:
-    tags = {"QuickTime:CreateDate": "2006:12:31 23:52:57", "UserData:Make": "NIKON", "UserData:Model": "COOLPIX S3"}
+    tags = {"QuickTime:CreateDate": "2006:12:31 23:52:57", "Nikon:Make": "NIKON DIGITAL CAMERA", "Nikon:Model": "S3"}
     date = capture_date(tags, WARSAW, NIKON_S3)
     assert date == CaptureDate(datetime(2006, 12, 31, 23, 52, 57), "QuickTime:CreateDate")
     assert locate("2006/12/DSCN1853.MOV").allows(date.time)
 
 
 def test_listed_camera_media_create_date_fallback_is_kept() -> None:
-    tags = {"Track1:MediaCreateDate": "2006:12:31 23:52:57", "Nikon:Make": "NIKON", "Nikon:Model": "COOLPIX S3"}
+    tags = {"Track1:MediaCreateDate": "2006:12:31 23:52:57", "Nikon:Make": "NIKON DIGITAL CAMERA", "Nikon:Model": "S3"}
     assert capture_date(tags, WARSAW, NIKON_S3) == CaptureDate(datetime(2006, 12, 31, 23, 52, 57), "Track1:MediaCreateDate")
 
 
 def test_camera_matching_ignores_case_and_surrounding_spaces() -> None:
-    cameras = frozenset({LocalTimeCamera("Nikon", "COOLPIX S3")})
-    tags = {"QuickTime:CreateDate": "2006:12:31 23:52:57", "UserData:Make": "NIKON ", "UserData:Model": "coolpix s3"}
+    cameras = frozenset({LocalTimeCamera("Nikon Digital Camera", "S3")})
+    tags = {"QuickTime:CreateDate": "2006:12:31 23:52:57", "Nikon:Make": "NIKON DIGITAL CAMERA ", "Nikon:Model": "s3"}
     assert capture_date(tags, WARSAW, cameras).time == datetime(2006, 12, 31, 23, 52, 57)
 
 
 def test_camera_is_normalized_however_it_is_built() -> None:
-    assert LocalTimeCamera(" NIKON ", "COOLPIX S3") == LocalTimeCamera("nikon", "coolpix s3")
-    tags = {"QuickTime:CreateDate": "2006:12:31 23:52:57", "UserData:Make": "NIKON", "UserData:Model": "COOLPIX S3"}
-    assert capture_date(tags, WARSAW, frozenset({LocalTimeCamera("NIKON", "COOLPIX S3")})).time == datetime(2006, 12, 31, 23, 52, 57)
+    assert LocalTimeCamera(" NIKON DIGITAL CAMERA ", "S3 ") == LocalTimeCamera("nikon digital camera", "s3")
+    tags = {"QuickTime:CreateDate": "2006:12:31 23:52:57", "Nikon:Make": "NIKON DIGITAL CAMERA", "Nikon:Model": "S3"}
+    cameras = frozenset({LocalTimeCamera(" NIKON DIGITAL CAMERA ", "S3 ")})
+    assert capture_date(tags, WARSAW, cameras).time == datetime(2006, 12, 31, 23, 52, 57)
 
 
 def test_make_and_model_may_come_from_different_groups() -> None:
-    tags = {"QuickTime:CreateDate": "2006:12:31 23:52:57", "IFD0:Make": "NIKON", "Nikon:Model": "COOLPIX S3"}
+    tags = {"QuickTime:CreateDate": "2006:12:31 23:52:57", "IFD0:Make": "NIKON DIGITAL CAMERA", "Nikon:Model": "S3"}
     assert capture_date(tags, WARSAW, NIKON_S3).time == datetime(2006, 12, 31, 23, 52, 57)
 
 
@@ -285,7 +287,7 @@ def test_numeric_model_is_matched() -> None:
 
 @pytest.mark.parametrize(
     "camera",
-    [{"UserData:Make": "NIKON", "UserData:Model": "COOLPIX S10"}, {"UserData:Model": "COOLPIX S3"}, {"UserData:Make": "NIKON"}, {}],
+    [{"Nikon:Make": "NIKON DIGITAL CAMERA", "Nikon:Model": "S10"}, {"Nikon:Model": "S3"}, {"Nikon:Make": "NIKON DIGITAL CAMERA"}, {}],
 )
 def test_unlisted_camera_is_still_converted(camera: dict[str, str]) -> None:
     tags = {"QuickTime:CreateDate": "2006:12:31 22:52:57", **camera}
@@ -293,7 +295,7 @@ def test_unlisted_camera_is_still_converted(camera: dict[str, str]) -> None:
 
 
 def test_listed_camera_other_tags_are_unaffected() -> None:
-    camera = {"UserData:Make": "NIKON", "UserData:Model": "COOLPIX S3"}
+    camera = {"Nikon:Make": "NIKON DIGITAL CAMERA", "Nikon:Model": "S3"}
     keys = {"Keys:CreationDate": "2006:12:31 23:52:57+01:00", "QuickTime:CreateDate": "2006:12:31 20:00:00", **camera}
     assert capture_date(keys, WARSAW, NIKON_S3) == CaptureDate(datetime(2006, 12, 31, 23, 52, 57), "Keys:CreationDate")
     exif = {"ExifIFD:DateTimeOriginal": "2006:12:31 23:52:57", "QuickTime:CreateDate": "2006:12:31 20:00:00", **camera}

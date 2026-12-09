@@ -30,14 +30,14 @@ def test_client_reads_date_tags_under_g1_keys(client: ExiftoolClient, tmp_path: 
     mp4 = write_mp4(tmp_path / "clip.mp4", datetime(2020, 5, 12, 12, 30, 15), datetime(2020, 5, 12, 12, 30, 16))
     mov = write_mp4(tmp_path / "phone.mov", None, None, Keys_CreationDate="2020:05:12 14:30:15+02:00")
     camera = write_mp4(
-        tmp_path / "DSCN1853.MOV", datetime(2006, 12, 31, 23, 52, 57), None, UserData_Make="NIKON", UserData_Model="COOLPIX S3"
+        tmp_path / "DSCN1853.MOV", datetime(2006, 12, 31, 23, 52, 57), None, UserData_Make="NIKON DIGITAL CAMERA", UserData_Model="S3"
     )
     missing = tmp_path / "missing.jpg"
     tags = client.read_tags([png, mp4, mov, camera, missing])
     assert tags[png] == {"ExifIFD:DateTimeOriginal": "2020:05:12 14:30:15", "PNG:CreationTime": "2019:01:01 00:00:00"}
     assert tags[mp4] == {"QuickTime:CreateDate": "2020:05:12 12:30:15", "Track1:MediaCreateDate": "2020:05:12 12:30:16"}
     assert tags[mov]["Keys:CreationDate"] == "2020:05:12 14:30:15+02:00"
-    assert tags[camera]["UserData:Make"] == "NIKON" and tags[camera]["UserData:Model"] == "COOLPIX S3"
+    assert tags[camera]["UserData:Make"] == "NIKON DIGITAL CAMERA" and tags[camera]["UserData:Model"] == "S3"
     assert missing not in tags
 
 
@@ -132,15 +132,15 @@ def test_listed_camera_quicktime_date_is_kept_and_others_converted(
     root = tmp_path / "media"
     (root / "2006" / "12").mkdir(parents=True)
     raw = datetime(2006, 12, 31, 23, 52, 57)
-    write_mp4(root / "2006/12/DSCN1853.MOV", raw, None, UserData_Make="NIKON", UserData_Model="COOLPIX S3")
-    write_mp4(root / "2006/12/DSCN0001.MOV", raw, None, UserData_Make="NIKON", UserData_Model="COOLPIX S10")
-    dates = CaptureDateReader(service, client, WARSAW, frozenset({LocalTimeCamera("NIKON", "COOLPIX S3")}))
+    write_mp4(root / "2006/12/DSCN1853.MOV", raw, None, UserData_Make="NIKON DIGITAL CAMERA", UserData_Model="S3")
+    write_mp4(root / "2006/12/DSCN0001.MOV", raw, None, UserData_Make="NIKON DIGITAL CAMERA", UserData_Model="S10")
+    dates = CaptureDateReader(service, client, WARSAW, frozenset({LocalTimeCamera("NIKON DIGITAL CAMERA", "S3")}))
     batch = [candidate("2006/12/DSCN1853.MOV"), candidate("2006/12/DSCN0001.MOV")]
     records = {item.relative_path: _record(root, item.relative_path) for item in batch}
     result = dates.lookup(batch, records)
     assert result["2006/12/DSCN1853.MOV"] == CaptureDate(raw, "QuickTime:CreateDate")
     assert result["2006/12/DSCN0001.MOV"] == CaptureDate(datetime(2007, 1, 1, 0, 52, 57), "QuickTime:CreateDate")
-    fresh = CaptureDateReader(service, client, WARSAW, frozenset({LocalTimeCamera("NIKON", "COOLPIX S3")}))
+    fresh = CaptureDateReader(service, client, WARSAW, frozenset({LocalTimeCamera("NIKON DIGITAL CAMERA", "S3")}))
     assert fresh.capture_date_of("2006/12/DSCN1853.MOV") == CaptureDate(raw, "QuickTime:CreateDate")
 
 

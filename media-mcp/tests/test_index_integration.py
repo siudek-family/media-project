@@ -220,7 +220,7 @@ async def test_stdio_listed_camera_video_keeps_local_time(tmp_path: Path) -> Non
     for directory in (month, catalog, control):
         directory.mkdir(parents=True)
     # The camera stores local time in QuickTime dates: 23:52:57 on New Year's Eve, not 00:52:57 on 1 January.
-    write_mp4(month / "DSCN1853.MOV", datetime(2006, 12, 31, 23, 52, 57), None, UserData_Make="NIKON", UserData_Model="COOLPIX S3")
+    write_mp4(month / "DSCN1853.MOV", datetime(2006, 12, 31, 23, 52, 57), None, UserData_Make="NIKON DIGITAL CAMERA", UserData_Model="S3")
     (control / "release").write_text("continue")
     config_path = tmp_path / "config.json"
     config_path.write_text(
@@ -229,7 +229,7 @@ async def test_stdio_listed_camera_video_keeps_local_time(tmp_path: Path) -> Non
                 "media_root": str(root),
                 "catalog_root": str(catalog),
                 "index": {"reconcile_interval_seconds": 1},
-                "quicktime_local_time": [{"make": "Nikon", "model": "COOLPIX S3"}],
+                "quicktime_local_time": [{"make": "Nikon Digital Camera", "model": "S3"}],
             }
         )
     )
