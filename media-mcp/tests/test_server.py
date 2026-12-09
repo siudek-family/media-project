@@ -14,9 +14,9 @@ from media_server import exiftool, server
 from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
 from media_server.knowledge import FilesObserved, KnowledgeBase, PassCompleted, PassFailed, PassIncomplete, PassStarted
-from media_server.libraries import Libraries
 from media_server.media_index import FileMetadata, MediaIndexConfiguration, MediaIndexDiagnostic
 from media_server.media_index_reconciler import MediaIndexMutationError, MediaIndexReconciler
+from media_server.media_root import MediaRoot
 from tests.media_fixtures import requires_exiftool, write_png
 
 
@@ -30,7 +30,7 @@ def index_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MediaFileS
     root, catalog = tmp_path / "media", tmp_path / "catalog"
     root.mkdir()
     catalog.mkdir()
-    service = MediaFileService(Libraries({"family": root}), catalog)
+    service = MediaFileService(MediaRoot(root), catalog)
     service.index_configuration = MediaIndexConfiguration()
     monkeypatch.setattr(server, "media_service", service)
     monkeypatch.setattr(server, "media_index", None)
@@ -47,11 +47,15 @@ async def wait_for(predicate) -> None:
         await asyncio.sleep(0.002)
 
 
+def text(result) -> str:
+    assert len(result.content) == 1
+    return result.content[0].text
+
+
 def test_server_registers_expected_tools() -> None:
     tool_names = {tool.name for tool in server.mcp._tool_manager.list_tools()}
 
     assert tool_names == {
-        "list_configured_roots",
         "get_file_info",
         "compute_checksum",
         "create_inventory",
@@ -64,10 +68,9 @@ def test_server_registers_expected_tools() -> None:
     assert not tool_names & {"list_media_files", "list_indexed_media_files"}
 
 
-def test_root_listing_does_not_disclose_paths(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server, "media_service", SimpleNamespace(configured_roots=lambda: [{"root_id": "family"}]))
-
-    assert json.loads(server.list_configured_roots()) == [{"root_id": "family"}]
+def test_no_tool_takes_a_root_identifier() -> None:
+    for tool in server.mcp._tool_manager.list_tools():
+        assert "root_id" not in tool.parameters.get("properties", {}), tool.name
 
 
 def test_main_reports_configuration_failure_without_traceback(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -100,10 +103,10 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
     if phase == "scanning":
         original_walk = index_service.walk_index
 
-        def walk(root_id: str, start: str = ""):
+        def walk(start: str = ""):
             paused.set()
             assert release.wait(5)
-            yield from original_walk(root_id, start)
+            yield from original_walk(start)
 
         monkeypatch.setattr(index_service, "walk_index", walk)
     lifespan = server.index_lifespan(server.mcp)
@@ -113,11 +116,11 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
     shutdown = None
     try:
         if phase == "waiting":
-            await wait_for(lambda: coordinator.view.status("family")["state"]["name"] == "ready")
+            await wait_for(lambda: coordinator.view.status()["state"]["name"] == "ready")
         else:
             assert await asyncio.to_thread(paused.wait, 5)
-            assert coordinator.view.status("family")["state"] == {"name": "scanning"}
-            pending_command = asyncio.create_task(asyncio.to_thread(coordinator.acknowledge_mutation, "family", "source", "dest"))
+            assert coordinator.view.status()["state"] == {"name": "scanning"}
+            pending_command = asyncio.create_task(asyncio.to_thread(coordinator.acknowledge_mutation, "source", "dest"))
             await wait_for(lambda: bool(coordinator._commands))
         shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
         await wait_for(coordinator._stop.is_set)
@@ -130,9 +133,9 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
         assert server.media_index is None
         if phase != "waiting":
             # The cancelled first pass leaves the root degraded, never verified.
-            assert "verified_at" not in coordinator.view.status("family")["state"]
+            assert "verified_at" not in coordinator.view.status()["state"]
         with pytest.raises(MediaIndexMutationError, match="unavailable"):
-            coordinator.acknowledge_mutation("family", "source", "dest")
+            coordinator.acknowledge_mutation("source", "dest")
         assert not any(thread.name == "media-index" for thread in threading.enumerate())
         assert sorted(path.name for path in tmp_path.iterdir()) == ["catalog", "media"]
     finally:
@@ -151,36 +154,32 @@ async def test_mutation_acknowledgment_does_not_block_status(
     paused, release = threading.Event(), threading.Event()
     original_walk = index_service.walk_index
 
-    def walk(root_id: str, start: str = ""):
+    def walk(start: str = ""):
         paused.set()
         assert release.wait(5)
-        yield from original_walk(root_id, start)
+        yield from original_walk(start)
 
     monkeypatch.setattr(index_service, "walk_index", walk)
-
-    def text(result) -> str:
-        assert len(result.content) == 1
-        return result.content[0].text
 
     async with server.index_lifespan(server.mcp):
         coordinator = server._get_media_index()
         mutation = None
         try:
             assert await asyncio.to_thread(paused.wait, 5)
-            rename = {"root_id": "family", "source_path": "source", "destination_path": "destination"}
+            rename = {"source_path": "source", "destination_path": "destination"}
             mutation = asyncio.create_task(server.mcp.call_tool("rename_media_file", rename))
             await wait_for(lambda: bool(coordinator._commands))
-            response = await asyncio.wait_for(server.mcp.call_tool("get_media_index_status", {"root_id": "family"}), 1)
+            response = await asyncio.wait_for(server.mcp.call_tool("get_media_index_status", {}), 1)
             assert response
             assert not mutation.done()
             release.set()
             assert text(await asyncio.wait_for(mutation, 5)) == "destination"
-            assert coordinator.view.paths("family") == ["destination"]
+            assert coordinator.view.paths() == ["destination"]
             with pytest.raises(ToolError, match="traversal"):
                 await server.mcp.call_tool("rename_media_file", {**rename, "source_path": "../outside"})
             (tmp_path / "media" / "album").mkdir()
             (tmp_path / "media" / "album" / "existing").write_bytes(b"keep")
-            move = {"root_id": "family", "source_path": "destination"}
+            move = {"source_path": "destination"}
             with pytest.raises(ToolError, match="no overwrite"):
                 await server.mcp.call_tool("move_media_file", {**move, "destination_path": "album/existing"})
             assert text(await server.mcp.call_tool("move_media_file", {**move, "destination_path": "album/moved"})) == "album/moved"
@@ -191,54 +190,50 @@ async def test_mutation_acknowledgment_does_not_block_status(
 
 
 def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.MonkeyPatch) -> None:
-    view = KnowledgeBase(["family"])
+    view = KnowledgeBase()
     records = (FileMetadata("z.mov", "z.mov", 1, "now"), FileMetadata("a.jpg", "nested/a.jpg", 2, "now"), FileMetadata("b", "b", 3, "now"))
-    view.handle("family", FilesObserved(records, 0))
+    view.handle(FilesObserved(records, 0))
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=view))
     monkeypatch.setattr(Path, "stat", lambda *args, **kwargs: pytest.fail("Query must not read filesystem"))
-    stats = json.loads(server.get_media_stats("family"))
+    stats = json.loads(server.get_media_stats())
     assert stats["total"] == {"files": 3, "bytes": 6}
     assert stats["media"] == {"files": 2, "bytes": 3}
     assert set(stats["by_kind"]) == {"image", "video", "audio", "other"}
     assert [item["extension"] for item in stats["by_extension"]] == ["", ".jpg", ".mov"]
     assert stats["other_extensions"] == {"extensions": 0, "files": 0, "bytes": 0}
     assert stats["record_count"] == 3
-    assert stats["revision"] == json.loads(server.get_media_index_status("family"))["revision"]
+    assert stats["revision"] == json.loads(server.get_media_index_status())["revision"]
     assert stats["state"] == {"name": "scanning"}
     # Status reports completeness and freshness only; no notification state.
-    status_keys = {"root_id", "record_count", "revision", "state", "errors"}
-    assert set(json.loads(server.get_media_index_status("family"))) == status_keys
+    status_keys = {"record_count", "revision", "state", "errors"}
+    assert set(json.loads(server.get_media_index_status())) == status_keys
     assert set(stats) == status_keys | {"total", "media", "by_kind", "by_extension", "other_extensions"}
-    view.handle("family", PassCompleted(0, "historical"))
+    view.handle(PassCompleted(0, "historical"))
     ready = {"name": "ready", "verified_at": "historical", "lists_checked_at": "historical"}
-    assert json.loads(server.get_media_index_status("family"))["state"] == ready
-    error = MediaIndexDiagnostic("family", "nested/a", "failure", "Relative diagnostic.")
+    assert json.loads(server.get_media_index_status())["state"] == ready
+    error = MediaIndexDiagnostic("nested/a", "failure", "Relative diagnostic.")
     # A scanning root carries no errors: only a degraded or failed pass reports them.
     for state, message in (
         ({"name": "degraded", "lists_checked_at": "later"}, PassIncomplete(0, (error,), "later")),
         ({"name": "scanning"}, PassStarted()),
         ({"name": "error"}, PassFailed(error)),
     ):
-        view.handle("family", message)
+        view.handle(message)
         for tool in (server.get_media_index_status, server.get_media_stats):
-            status = json.loads(tool("family"))
+            status = json.loads(tool())
             assert status["state"] == state
             if state["name"] != "scanning":
                 assert status["errors"][0]["relative_path"] == "nested/a"
 
 
-def test_index_queries_reject_unknown_roots(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=KnowledgeBase(["family"])))
-    for tool in [server.get_media_index_status, server.get_media_stats]:
-        with pytest.raises(MediaConfigurationError, match="Unknown media root"):
-            tool("unknown")
-
-
 @pytest.mark.anyio
-async def test_unknown_root_reaches_the_client_as_a_tool_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=KnowledgeBase(["family"])))
-    with pytest.raises(ToolError, match="Unknown media root: unknown"):
-        await server.mcp.call_tool("get_media_stats", {"root_id": "unknown"})
+async def test_a_stray_root_identifier_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    view = KnowledgeBase()
+    view.handle(FilesObserved((FileMetadata("a.jpg", "a.jpg", 2, "now"),), 0))
+    monkeypatch.setattr(server, "media_index", SimpleNamespace(view=view))
+    for name in ("get_media_index_status", "get_media_stats"):
+        response = json.loads(text(await server.mcp.call_tool(name, {"root_id": "unknown"})))
+        assert response["record_count"] == 1 and "root_id" not in response
 
 
 def test_main_serves_streamable_http_with_configured_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,12 +323,12 @@ async def test_media_errors_reach_the_client_but_unexpected_errors_stay_hidden(m
     )
 
     with pytest.raises(ToolError, match="Do not blindly retry"):
-        await server.mcp.call_tool("get_media_index_status", {"root_id": "family"})
+        await server.mcp.call_tool("get_media_index_status", {})
     with pytest.raises(ToolError) as hidden:
-        await server.mcp.call_tool("get_media_stats", {"root_id": "family"})
+        await server.mcp.call_tool("get_media_stats", {})
     assert "/secret/host/path" not in str(hidden.value)
     with pytest.raises(MediaIndexMutationError):
-        server.get_media_index_status("family")
+        server.get_media_index_status()
 
 
 @pytest.mark.anyio
@@ -356,8 +351,8 @@ async def test_rename_candidates_after_first_pass_and_shutdown_stops_exiftool(
 
     monkeypatch.setattr(exiftool.ExiftoolClient, "__init__", init)
     async with server.index_lifespan(server.mcp):
-        await wait_for(lambda: json.loads(server.get_rename_candidates("family"))["current"])
-        response = json.loads(server.get_rename_candidates("family"))
+        await wait_for(lambda: json.loads(server.get_rename_candidates())["current"])
+        response = json.loads(server.get_rename_candidates())
         assert [(item["relative_path"], item["proposed_name"]) for item in response["rename_candidates"]] == [
             ("2020/05/IMG_1.PNG", "20200512-143015.IMG_1.png")
         ]
@@ -395,26 +390,25 @@ async def test_rename_candidates_report_missing_exiftool_while_other_tools_work(
 
     monkeypatch.setattr(exiftool.ExiftoolClient, "__init__", init)
     async with server.index_lifespan(server.mcp):
-        await wait_for(lambda: json.loads(server.get_rename_candidates("family"))["state"] == "unavailable")
-        response = json.loads(server.get_rename_candidates("family"))
+        await wait_for(lambda: json.loads(server.get_rename_candidates())["state"] == "unavailable")
+        response = json.loads(server.get_rename_candidates())
         assert response["current"] is False and response["rename_candidates"] == [] and response["misplaced"] == []
         assert "exiftool" in response["error"] and str(tmp_path) not in response["error"]
-        assert json.loads(server.get_media_stats("family"))["total"]["files"] == 1
-        assert json.loads(server.get_file_info("family", "2020/05/IMG_1.jpg"))["size_bytes"] == 1
+        assert json.loads(server.get_media_stats())["total"]["files"] == 1
+        assert json.loads(server.get_file_info("2020/05/IMG_1.jpg"))["size_bytes"] == 1
 
 
 @pytest.mark.anyio
-async def test_rename_candidates_reject_unknown_root_and_before_start(
+async def test_rename_candidates_before_start_and_with_a_stray_root_identifier(
     index_service: MediaFileService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with pytest.raises(ToolError, match="not running"):
-        await server.mcp.call_tool("get_rename_candidates", {"root_id": "family"})
+        await server.mcp.call_tool("get_rename_candidates", {})
     async with server.index_lifespan(server.mcp):
-        with pytest.raises(ToolError, match="Unknown media root: unknown"):
-            await server.mcp.call_tool("get_rename_candidates", {"root_id": "unknown"})
-        pending = json.loads(server.get_rename_candidates("family"))
+        stray = json.loads(text(await server.mcp.call_tool("get_rename_candidates", {"root_id": "unknown"})))
+        assert stray["state"] in ("pending", "ready") and "root_id" not in stray
+        pending = json.loads(server.get_rename_candidates())
         assert pending["state"] in ("pending", "ready") and set(pending) == {
-            "root_id",
             "state",
             "index_revision",
             "computed_revision",
@@ -441,7 +435,7 @@ class FakeCaptureDates:
         self.dates = dates
         self.calls: list[str] = []
 
-    def capture_date_of(self, root_id: str, relative_path: str):
+    def capture_date_of(self, relative_path: str):
         from media_server.normalization import CaptureDate
 
         self.calls.append(relative_path)
@@ -459,7 +453,7 @@ def _files(tmp_path: Path, *paths: str) -> None:
 
 
 async def _rename(source: str, destination: str) -> str:
-    result = await server.mcp.call_tool("rename_media_file", {"root_id": "family", "source_path": source, "destination_path": destination})
+    result = await server.mcp.call_tool("rename_media_file", {"source_path": source, "destination_path": destination})
     return result.content[0].text
 
 
@@ -505,7 +499,7 @@ async def test_dated_renames_accept_only_the_normalized_name(index_service: Medi
         )
         with pytest.raises(ToolError, match="already has its normalized name"):
             await _rename("2003/08/20030825-155628.HPIM0225.jpg", "2003/08/x.jpg")
-        assert server._get_media_index().view.paths("family")[:2] == [
+        assert server._get_media_index().view.paths()[:2] == [
             "2003/08/20030825-155628.HPIM0225.jpg",
             "2003/08/wakacje/20030902-100000.HPIM0300.jpg",
         ]
@@ -575,8 +569,8 @@ async def test_applying_a_listed_proposal_reuses_the_cached_date(
     month.mkdir(parents=True)
     write_png(month / "IMG 1.PNG", EXIF_DateTimeOriginal="2020:05:12 14:30:15")
     async with server.index_lifespan(server.mcp):
-        await wait_for(lambda: json.loads(server.get_rename_candidates("family"))["current"])
-        proposal = json.loads(server.get_rename_candidates("family"))["rename_candidates"][0]
+        await wait_for(lambda: json.loads(server.get_rename_candidates())["current"])
+        proposal = json.loads(server.get_rename_candidates())["rename_candidates"][0]
         assert proposal["proposed_name"] == "20200512-143015.IMG_1.png"
         reads: list[object] = []
         reader = server.capture_dates

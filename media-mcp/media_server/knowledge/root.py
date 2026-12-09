@@ -89,9 +89,8 @@ class _ExtensionTotals:
 
 @dataclass
 class RootKnowledge:
-    """The aggregate of one root. Not thread-safe: `KnowledgeBase` serializes access."""
+    """The aggregate of the media root. Not thread-safe: `KnowledgeBase` serializes access."""
 
-    root_id: str
     records: dict[str, FileMetadata] = field(default_factory=dict)
     keys: list[str] = field(default_factory=list)
     revision: int = 0
@@ -366,7 +365,6 @@ class RootKnowledge:
 
     def status(self) -> dict[str, object]:
         return {
-            "root_id": self.root_id,
             "record_count": len(self.records),
             "revision": self.revision,
             "state": state_json(self.state),

@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
-from media_server.libraries import Libraries
 from media_server.media_index import MediaIndexConfiguration
+from media_server.media_root import MediaRoot
 from media_server.normalization import LocalTimeCamera
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
@@ -24,41 +24,35 @@ type JsonValue = dict[str, JsonValue] | list[JsonValue] | str | int | float | bo
 class MediaConfiguration:
     """Typed media paths, independent of filesystem availability."""
 
-    libraries: Libraries
+    media_root: MediaRoot
     inventory_dir: Path
     index: MediaIndexConfiguration
     timezone: ZoneInfo = ZoneInfo(DEFAULT_TIMEZONE)
     local_time_cameras: frozenset[LocalTimeCamera] = frozenset()
 
 
-def _parse_libraries(raw: JsonValue) -> Libraries:
-    """Map the 'media_roots' JSON value to the domain type without touching the disk."""
-    if not isinstance(raw, dict):
-        raise MediaConfigurationError("'media_roots' must be a JSON object.")
-    if not raw:
-        raise MediaConfigurationError("No media roots are configured.")
-
-    libraries: dict[str, Path] = {}
-    for root_id, root_path in raw.items():
-        if not root_id or not isinstance(root_path, str):
-            raise MediaConfigurationError("Each media root must have a non-empty string identifier and a string path.")
-        libraries[root_id] = Path(root_path)
-    return Libraries(libraries)
+def _parse_media_root(raw: JsonValue) -> MediaRoot:
+    """Map the 'media_root' JSON value to the domain type without touching the disk."""
+    if not isinstance(raw, str) or not raw:
+        raise MediaConfigurationError("'media_root' must be a non-empty string path.")
+    return MediaRoot(Path(raw))
 
 
 def parse_media_configuration(data: object) -> MediaConfiguration:
     """Validate the configuration structure and map its paths."""
+    if isinstance(data, dict) and "media_roots" in data:
+        raise MediaConfigurationError("'media_roots' was replaced by 'media_root': name the one media directory as a string path.")
     if (
         not isinstance(data, dict)
-        or not {"media_roots", "catalog_root"} <= set(data)
-        or set(data) - {"media_roots", "catalog_root", "index", "timezone", "quicktime_local_time"}
+        or not {"media_root", "catalog_root"} <= set(data)
+        or set(data) - {"media_root", "catalog_root", "index", "timezone", "quicktime_local_time"}
     ):
         raise MediaConfigurationError(
-            "Configuration must contain exactly 'media_roots' and 'catalog_root', "
+            "Configuration must contain exactly 'media_root' and 'catalog_root', "
             "with optional 'index', 'timezone' and 'quicktime_local_time'."
         )
 
-    libraries = _parse_libraries(data["media_roots"])
+    media_root = _parse_media_root(data["media_root"])
 
     inventory_path = data["catalog_root"]
     if not isinstance(inventory_path, str):
@@ -70,7 +64,7 @@ def parse_media_configuration(data: object) -> MediaConfiguration:
     intervals = {key: _parse_interval(key, raw_index.get(key, default)) for key, default in INDEX_INTERVALS.items()}
     zone = _parse_timezone(data.get("timezone", DEFAULT_TIMEZONE))
     cameras = _parse_local_time_cameras(data.get("quicktime_local_time", []))
-    return MediaConfiguration(libraries, Path(inventory_path), MediaIndexConfiguration(**intervals), zone, cameras)
+    return MediaConfiguration(media_root, Path(inventory_path), MediaIndexConfiguration(**intervals), zone, cameras)
 
 
 def _parse_interval(key: str, raw: JsonValue) -> float:
@@ -124,7 +118,7 @@ def load_media_configuration(config_path: Path = CONFIG_PATH) -> MediaConfigurat
 def load_media_service(config_path: Path = CONFIG_PATH) -> MediaFileService:
     """Load configuration and fail if any configured directory is unavailable."""
     config = load_media_configuration(config_path)
-    service = MediaFileService(config.libraries, config.inventory_dir)
+    service = MediaFileService(config.media_root, config.inventory_dir)
     service.validate_configuration()
     service.index_configuration = config.index
     service.timezone = config.timezone

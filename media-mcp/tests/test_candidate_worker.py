@@ -6,12 +6,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from media_server.errors import MediaConfigurationError
 from media_server.exiftool import ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
 from media_server.knowledge import FilesObserved, KnowledgeBase, PassCompleted, PathsObservedAbsent
-from media_server.libraries import Libraries
 from media_server.media_index import FileMetadata
+from media_server.media_root import MediaRoot
 from media_server.normalization import candidate
 from media_server.rename_candidates import CandidateWorker, CaptureDateReader
 
@@ -49,8 +48,8 @@ def _until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
 def setup(tmp_path: Path):
     root = tmp_path / "media"
     (root / "2020" / "05").mkdir(parents=True)
-    service = MediaFileService(Libraries({"family": root}), tmp_path / "catalog")
-    view = KnowledgeBase(["family"])
+    service = MediaFileService(MediaRoot(root), tmp_path / "catalog")
+    view = KnowledgeBase()
     reader = FakeReader()
     worker = CandidateWorker(view, CaptureDateReader(service, reader, ZoneInfo("Europe/Warsaw")), 0.05, 0.2)
     worker.start()
@@ -64,11 +63,11 @@ def setup(tmp_path: Path):
 
 def _add(root: Path, view: KnowledgeBase, relative: str) -> None:
     (root / relative).write_bytes(b"x")
-    view.handle("family", FilesObserved((FileMetadata(Path(relative).name, relative, 1, "t"),), 0))
+    view.handle(FilesObserved((FileMetadata(Path(relative).name, relative, 1, "t"),), 0))
 
 
 def _verify(view: KnowledgeBase) -> None:
-    view.handle("family", PassCompleted(0, "2026-12-06T00:00:00+00:00"))
+    view.handle(PassCompleted(0, "2026-12-06T00:00:00+00:00"))
 
 
 def test_lists_wait_for_first_verified_pass_then_appear(setup) -> None:
@@ -78,10 +77,10 @@ def test_lists_wait_for_first_verified_pass_then_appear(setup) -> None:
     _add(root, view, "2020/05/IMG_2.jpg")
     time.sleep(0.3)
     assert reader.reads == []
-    assert worker.candidates("family")["state"] == "pending"
+    assert worker.candidates()["state"] == "pending"
     _verify(view)
-    _until(lambda: worker.candidates("family")["current"])
-    response = worker.candidates("family")
+    _until(lambda: worker.candidates()["current"])
+    response = worker.candidates()
     assert response["rename_candidates"] == [
         {
             "relative_path": "2020/05/IMG_1.JPG",
@@ -107,15 +106,15 @@ def test_published_change_triggers_recompute_and_reads_only_new_files(setup) -> 
     reader.dates = {"a.jpg": "2020:05:01 08:00:00", "b.jpg": "2020:05:02 08:00:00"}
     _add(root, view, "2020/05/a.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["current"])
+    _until(lambda: worker.candidates()["current"])
     _add(root, view, "2020/05/b.jpg")
-    assert not worker.candidates("family")["current"]
-    _until(lambda: worker.candidates("family")["current"])
-    assert [item["relative_path"] for item in worker.candidates("family")["rename_candidates"]] == ["2020/05/a.jpg", "2020/05/b.jpg"]
+    assert not worker.candidates()["current"]
+    _until(lambda: worker.candidates()["current"])
+    assert [item["relative_path"] for item in worker.candidates()["rename_candidates"]] == ["2020/05/a.jpg", "2020/05/b.jpg"]
     assert reader.reads == ["a.jpg", "b.jpg"]
-    view.handle("family", PathsObservedAbsent(("2020/05/a.jpg",), 0))
-    _until(lambda: worker.candidates("family")["current"])
-    assert [item["relative_path"] for item in worker.candidates("family")["rename_candidates"]] == ["2020/05/b.jpg"]
+    view.handle(PathsObservedAbsent(("2020/05/a.jpg",), 0))
+    _until(lambda: worker.candidates()["current"])
+    assert [item["relative_path"] for item in worker.candidates()["rename_candidates"]] == ["2020/05/b.jpg"]
 
 
 def test_list_beyond_ten_files_is_truncated(setup) -> None:
@@ -124,8 +123,8 @@ def test_list_beyond_ten_files_is_truncated(setup) -> None:
         reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
         _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["current"])
-    response = worker.candidates("family")
+    _until(lambda: worker.candidates()["current"])
+    response = worker.candidates()
     assert len(response["rename_candidates"]) == 10 and response["rename_candidates_truncated"]
     assert response["misplaced"] == [] and not response["misplaced_truncated"]
 
@@ -137,12 +136,12 @@ def test_first_computation_publishes_partial_results(setup) -> None:
         reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
         _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["rename_candidates_truncated"])
-    partial = worker.candidates("family")
+    _until(lambda: worker.candidates()["rename_candidates_truncated"])
+    partial = worker.candidates()
     assert partial["state"] == "computing" and not partial["current"] and len(partial["rename_candidates"]) == 10
     reader.gate.set()
-    _until(lambda: worker.candidates("family")["current"])
-    assert worker.candidates("family")["state"] == "ready"
+    _until(lambda: worker.candidates()["current"])
+    assert worker.candidates()["state"] == "ready"
 
 
 def test_missing_exiftool_reports_unavailable(setup) -> None:
@@ -150,8 +149,8 @@ def test_missing_exiftool_reports_unavailable(setup) -> None:
     reader.unavailable = True
     _add(root, view, "2020/05/a.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["state"] == "unavailable")
-    response = worker.candidates("family")
+    _until(lambda: worker.candidates()["state"] == "unavailable")
+    response = worker.candidates()
     assert not response["current"] and response["rename_candidates"] == []
     assert "unavailable" in response["error"] and str(root) not in response["error"]
 
@@ -162,8 +161,8 @@ def test_format_fixes_survive_missing_exiftool(setup) -> None:
     _add(root, view, "2020/05/20200501-080000.a b.JPG")
     _add(root, view, "2020/05/c.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["state"] == "unavailable")
-    response = worker.candidates("family")
+    _until(lambda: worker.candidates()["state"] == "unavailable")
+    response = worker.candidates()
     assert response["format_fixes"] == [{"relative_path": "2020/05/20200501-080000.a b.JPG", "proposed_name": "20200501-080000.a_b.jpg"}]
     assert response["format_fixes_total"] == 1 and not response["format_fixes_truncated"]
 
@@ -172,13 +171,13 @@ def _rename(root: Path, view: KnowledgeBase, relative: str, name: str) -> str:
     """Rename a file on disk and in the knowledge base, as the rename tool does; returns the new relative path."""
     destination = str(Path(relative).with_name(name))
     (root / relative).rename(root / destination)
-    view.handle("family", PathsObservedAbsent((relative,), 0))
-    view.handle("family", FilesObserved((FileMetadata(name, destination, 1, "t"),), 0))
+    view.handle(PathsObservedAbsent((relative,), 0))
+    view.handle(FilesObserved((FileMetadata(name, destination, 1, "t"),), 0))
     return destination
 
 
 def _listed(worker: CandidateWorker) -> list[str]:
-    return [item["relative_path"] for item in worker.candidates("family")["rename_candidates"]]
+    return [item["relative_path"] for item in worker.candidates()["rename_candidates"]]
 
 
 def test_partial_entry_of_a_renamed_file_is_not_returned(setup) -> None:
@@ -190,11 +189,11 @@ def test_partial_entry_of_a_renamed_file_is_not_returned(setup) -> None:
     _verify(view)
     _until(lambda: len(_listed(worker)) == 10)
     _rename(root, view, "2020/05/IMG_00.jpg", "20200501-080000.IMG_00.jpg")
-    response = worker.candidates("family")
+    response = worker.candidates()
     assert "2020/05/IMG_00.jpg" not in _listed(worker) and len(response["rename_candidates"]) == 9
     assert not response["current"] and response["rename_candidates_truncated"]
     reader.gate.set()
-    _until(lambda: worker.candidates("family")["current"])
+    _until(lambda: worker.candidates()["current"])
 
 
 def test_complete_entry_of_a_removed_file_is_not_returned(setup) -> None:
@@ -204,17 +203,17 @@ def test_complete_entry_of_a_removed_file_is_not_returned(setup) -> None:
         _add(root, view, f"2020/05/{name}")
     _add(root, view, "2020/05/20200501-080000.x y.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["current"])
+    _until(lambda: worker.candidates()["current"])
     reader.gate = threading.Event()
     reader.dates["d.jpg"] = "2020:05:03 08:00:00"
     _add(root, view, "2020/05/d.jpg")
-    view.handle("family", PathsObservedAbsent(("2020/05/a.jpg", "2020/05/c.jpg", "2020/05/20200501-080000.x y.jpg"), 0))
-    response = worker.candidates("family")
+    view.handle(PathsObservedAbsent(("2020/05/a.jpg", "2020/05/c.jpg", "2020/05/20200501-080000.x y.jpg"), 0))
+    response = worker.candidates()
     assert _listed(worker) == ["2020/05/b.jpg"] and response["misplaced"] == [] and response["format_fixes"] == []
     assert response["format_fixes_total"] == 1 and not response["current"]
     reader.gate.set()
-    _until(lambda: worker.candidates("family")["current"])
-    assert _listed(worker) == ["2020/05/b.jpg", "2020/05/d.jpg"] and worker.candidates("family")["format_fixes_total"] == 0
+    _until(lambda: worker.candidates()["current"])
+    assert _listed(worker) == ["2020/05/b.jpg", "2020/05/d.jpg"] and worker.candidates()["format_fixes_total"] == 0
 
 
 def test_renames_during_the_first_computation_restart_it(setup) -> None:
@@ -234,10 +233,10 @@ def test_renames_during_the_first_computation_restart_it(setup) -> None:
     reader.gate.set()
     # The original walk would now wait on IMG_40 with its old list; the restarted walk lists the next ten from cached dates.
     _until(lambda: _listed(worker) == [f"2020/05/IMG_{index:02d}.jpg" for index in range(10, 20)])
-    assert worker.candidates("family")["state"] == "computing"
+    assert worker.candidates()["state"] == "computing"
     held.set()
-    _until(lambda: worker.candidates("family")["current"])
-    assert worker.candidates("family")["state"] == "ready"
+    _until(lambda: worker.candidates()["current"])
+    assert worker.candidates()["state"] == "ready"
     assert _listed(worker) == [f"2020/05/IMG_{index:02d}.jpg" for index in range(10, 20)]
     # No file read before the restart is read again after it.
     assert reader.reads[before:] == [f"IMG_{index:02d}.jpg" for index in range(20, 65)]
@@ -252,12 +251,12 @@ def test_format_fixes_are_returned_during_the_first_walk(setup) -> None:
         reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
         _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["rename_candidates_truncated"])
-    partial = worker.candidates("family")
+    _until(lambda: worker.candidates()["rename_candidates_truncated"])
+    partial = worker.candidates()
     assert partial["state"] == "computing" and partial["format_fixes_total"] == 1
     reader.gate.set()
-    _until(lambda: worker.candidates("family")["current"])
-    assert worker.candidates("family")["format_fixes_total"] == 1
+    _until(lambda: worker.candidates()["current"])
+    assert worker.candidates()["format_fixes_total"] == 1
 
 
 def test_event_folder_misplaced_entry_has_allowed_months(setup) -> None:
@@ -266,8 +265,8 @@ def test_event_folder_misplaced_entry_has_allowed_months(setup) -> None:
     reader.dates = {"x.jpg": "2020:07:01 08:00:00"}
     _add(root, view, "2020/05/event/x.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["current"])
-    assert worker.candidates("family")["misplaced"] == [
+    _until(lambda: worker.candidates()["current"])
+    assert worker.candidates()["misplaced"] == [
         {
             "relative_path": "2020/05/event/x.jpg",
             "capture_time": "2020-07-01T08:00:00",
@@ -277,10 +276,9 @@ def test_event_folder_misplaced_entry_has_allowed_months(setup) -> None:
     ]
 
 
-def test_unknown_root_is_rejected(setup) -> None:
+def test_response_names_no_root(setup) -> None:
     *_, worker = setup
-    with pytest.raises(MediaConfigurationError, match="Unknown media root"):
-        worker.candidates("nope")
+    assert "root_id" not in worker.candidates()
 
 
 def test_stop_ends_the_thread(setup) -> None:
@@ -295,7 +293,7 @@ def test_stop_ends_the_thread(setup) -> None:
 def _reader(tmp_path: Path) -> tuple[Path, MediaFileService, FakeReader, CaptureDateReader]:
     root = tmp_path / "media"
     (root / "2020" / "05").mkdir(parents=True)
-    service = MediaFileService(Libraries({"family": root}), tmp_path / "catalog")
+    service = MediaFileService(MediaRoot(root), tmp_path / "catalog")
     fake = FakeReader()
     return root, service, fake, CaptureDateReader(service, fake, ZoneInfo("Europe/Warsaw"))
 
@@ -304,20 +302,20 @@ def test_capture_date_of_reads_once_and_fills_the_cache(tmp_path: Path) -> None:
     root, _, fake, reader = _reader(tmp_path)
     (root / "2020/05/a.jpg").write_bytes(b"x")
     fake.dates = {"a.jpg": "2020:05:01 08:00:00"}
-    assert reader.capture_date_of("family", "2020/05/a.jpg").time.isoformat() == "2020-05-01T08:00:00"
-    assert reader.capture_date_of("family", "2020/05/a.jpg").source_tag == "ExifIFD:DateTimeOriginal"
-    assert fake.reads == ["a.jpg"] and reader.cached("family", "2020/05/a.jpg")
+    assert reader.capture_date_of("2020/05/a.jpg").time.isoformat() == "2020-05-01T08:00:00"
+    assert reader.capture_date_of("2020/05/a.jpg").source_tag == "ExifIFD:DateTimeOriginal"
+    assert fake.reads == ["a.jpg"] and reader.cached("2020/05/a.jpg")
 
 
 def test_capture_date_of_uses_an_entry_cached_by_the_list_walk(tmp_path: Path) -> None:
     root, service, fake, reader = _reader(tmp_path)
     (root / "2020/05/a.jpg").write_bytes(b"x")
     fake.dates = {"a.jpg": "2020:05:01 08:00:00"}
-    indexed = service.index_file_info("family", "2020/05/a.jpg")
+    indexed = service.index_file_info("2020/05/a.jpg")
     assert indexed is not None
-    reader.lookup("family", [candidate("2020/05/a.jpg")], {"2020/05/a.jpg": indexed})
+    reader.lookup([candidate("2020/05/a.jpg")], {"2020/05/a.jpg": indexed})
     fake.unavailable = True
-    assert reader.capture_date_of("family", "2020/05/a.jpg") is not None
+    assert reader.capture_date_of("2020/05/a.jpg") is not None
     assert fake.reads == ["a.jpg"]
 
 
@@ -325,29 +323,29 @@ def test_capture_date_of_rereads_a_changed_file(tmp_path: Path) -> None:
     root, _, fake, reader = _reader(tmp_path)
     (root / "2020/05/a.jpg").write_bytes(b"x")
     fake.dates = {"a.jpg": "2020:05:01 08:00:00"}
-    reader.capture_date_of("family", "2020/05/a.jpg")
+    reader.capture_date_of("2020/05/a.jpg")
     (root / "2020/05/a.jpg").write_bytes(b"xy")
     fake.dates = {"a.jpg": "2020:05:02 08:00:00"}
-    assert reader.capture_date_of("family", "2020/05/a.jpg").time.day == 2
+    assert reader.capture_date_of("2020/05/a.jpg").time.day == 2
     assert fake.reads == ["a.jpg", "a.jpg"]
 
 
 def test_capture_date_of_without_usable_date_or_exiftool(tmp_path: Path) -> None:
     root, _, fake, reader = _reader(tmp_path)
     (root / "2020/05/a.jpg").write_bytes(b"x")
-    assert reader.capture_date_of("family", "2020/05/a.jpg") is None
+    assert reader.capture_date_of("2020/05/a.jpg") is None
     (root / "2020/05/b.jpg").write_bytes(b"x")
     fake.unavailable = True
     with pytest.raises(ExiftoolUnavailable):
-        reader.capture_date_of("family", "2020/05/b.jpg")
+        reader.capture_date_of("2020/05/b.jpg")
 
 
 def test_live_and_index_records_format_modified_at_identically(tmp_path: Path) -> None:
     root, service, _, _ = _reader(tmp_path)
     (root / "2020/05/a.jpg").write_bytes(b"x")
-    walked = [item for item in service.walk_index("family") if isinstance(item, FileMetadata)]
-    live = FileMetadata(**service.get_file_info("family", "2020/05/a.jpg"))
-    assert walked == [live] == [service.index_file_info("family", "2020/05/a.jpg")]
+    walked = [item for item in service.walk_index() if isinstance(item, FileMetadata)]
+    live = FileMetadata(**service.get_file_info("2020/05/a.jpg"))
+    assert walked == [live] == [service.index_file_info("2020/05/a.jpg")]
 
 
 def test_failing_format_fix_pass_reports_unavailable_and_keeps_the_worker(setup, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -357,5 +355,5 @@ def test_failing_format_fix_pass_reports_unavailable_and_keeps_the_worker(setup,
     monkeypatch.setattr(rename_candidates, "find_format_fixes", lambda *args, **kwargs: 1 / 0)
     _add(root, view, "2020/05/a.jpg")
     _verify(view)
-    _until(lambda: worker.candidates("family")["state"] == "unavailable")
-    assert worker._thread.is_alive() and "failed" in worker.candidates("family")["error"]
+    _until(lambda: worker.candidates()["state"] == "unavailable")
+    assert worker._thread.is_alive() and "failed" in worker.candidates()["error"]

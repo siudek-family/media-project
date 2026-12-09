@@ -27,19 +27,15 @@ logger = logging.getLogger(__name__)
 
 
 class FilesystemObserver(Protocol):
-    """The filesystem side of the index: roots, walks, single paths and single directories. Satisfied by MediaFileService."""
+    """The filesystem side of the index: walks, single paths and single directories of the media root. Satisfied by MediaFileService."""
 
-    def configured_roots(self) -> list[dict[str, str]]: ...
+    def walk_index(self, start: str = "") -> Generator[FileMetadata | DirectoryMetadata | MediaIndexDiagnostic | None, None, None]: ...
 
-    def walk_index(
-        self, root_id: str, start: str = ""
-    ) -> Generator[FileMetadata | DirectoryMetadata | MediaIndexDiagnostic | None, None, None]: ...
+    def index_file_info(self, relative_path: str) -> FileMetadata | None: ...
 
-    def index_file_info(self, root_id: str, relative_path: str) -> FileMetadata | None: ...
+    def observe_directory(self, relative: str) -> DirectoryMetadata | MediaIndexDiagnostic: ...
 
-    def observe_directory(self, root_id: str, relative: str) -> DirectoryMetadata | MediaIndexDiagnostic: ...
-
-    def list_directory(self, root_id: str, relative: str) -> DirectoryListing | ExcludedDirectory | MediaIndexDiagnostic: ...
+    def list_directory(self, relative: str) -> DirectoryListing | ExcludedDirectory | MediaIndexDiagnostic: ...
 
 
 class MediaIndexMutationError(MediaAccessError):
@@ -52,7 +48,6 @@ class MediaIndexStartupError(Exception):
 
 @dataclass
 class MutationCommand:
-    root_id: str
     source: str
     destination: str
     result: Future[None] = field(default_factory=Future)
@@ -60,24 +55,20 @@ class MutationCommand:
 
 @dataclass(frozen=True)
 class FullCycle:
-    """The periodic full pass of every root."""
-
-    roots: list[str]
+    """The periodic full pass of the root."""
 
 
 @dataclass(frozen=True)
-class RequestedPasses:
-    """Full passes requested without waiting for the interval, for example after a failed mutation."""
-
-    roots: list[str]
+class RequestedPass:
+    """A full pass requested without waiting for the interval, for example after a failed mutation."""
 
 
 @dataclass(frozen=True)
-class LightPasses:
-    roots: list[str]
+class LightPass:
+    """A due light pass of the root."""
 
 
-type _Work = FullCycle | RequestedPasses | LightPasses
+type _Work = FullCycle | RequestedPass | LightPass
 
 
 @dataclass
@@ -89,11 +80,9 @@ class _Walk:
     errors: list[MediaIndexDiagnostic] = field(default_factory=list)
     error_count: int = 0
 
-    def diagnostics(self, root_id: str) -> tuple[MediaIndexDiagnostic, ...]:
+    def diagnostics(self) -> tuple[MediaIndexDiagnostic, ...]:
         if self.error_count > len(self.errors):
-            more = MediaIndexDiagnostic(
-                root_id, ".", "more_errors", f"{self.error_count - len(self.errors)} additional observations failed."
-            )
+            more = MediaIndexDiagnostic(".", "more_errors", f"{self.error_count - len(self.errors)} additional observations failed.")
             return (*self.errors, more)
         return tuple(self.errors)
 
@@ -110,17 +99,16 @@ class MediaIndexReconciler:
         self.service = service
         self.configuration = configuration
         self.batch_size = batch_size
-        self.root_ids = [root["root_id"] for root in service.configured_roots()]
-        self.view = k.KnowledgeBase(self.root_ids)
+        self.view = k.KnowledgeBase()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._started = threading.Event()
         self._queue_lock = threading.Lock()
         self._commands: deque[MutationCommand] = deque()
-        self._requested: set[str] = set()
+        self._requested = False
         self._next_full = 0.0
-        # Next light pass per root; infinite until the root's first full pass ends. Only the worker thread uses it.
-        self._next_light: dict[str, float] = dict.fromkeys(self.root_ids, float("inf"))
+        # Next light pass; infinite until the first full pass ends. Only the worker thread uses it.
+        self._next_light = float("inf")
         self._accepting = False
         self._startup_error: BaseException | None = None
         self._thread = threading.Thread(target=self._run, name="media-index", daemon=False)
@@ -144,9 +132,9 @@ class MediaIndexReconciler:
         if self._thread.ident is not None:
             self._thread.join()
 
-    def request_reconciliation(self, root_id: str | None = None) -> None:
+    def request_reconciliation(self) -> None:
         with self._queue_lock:
-            self._requested.update(self.root_ids if root_id is None else [root_id])
+            self._requested = True
         self._wake.set()
 
     def _enqueue(self, item: MutationCommand) -> bool:
@@ -157,8 +145,8 @@ class MediaIndexReconciler:
         self._wake.set()
         return True
 
-    def acknowledge_mutation(self, root_id: str, source: str, destination: str) -> None:
-        command = MutationCommand(root_id, source, destination)
+    def acknowledge_mutation(self, source: str, destination: str) -> None:
+        command = MutationCommand(source, destination)
         if not self._enqueue(command):
             raise MediaIndexMutationError(
                 "Filesystem operation succeeded but indexing failed: index worker is unavailable. Do not blindly retry."
@@ -178,13 +166,13 @@ class MediaIndexReconciler:
 
     def _command(self, command: MutationCommand) -> None:
         try:
-            record = self.service.index_file_info(command.root_id, command.destination)
+            record = self.service.index_file_info(command.destination)
         except OSError, MediaAccessError:
-            logger.exception("Index mutation %s/%s -> %s failed", command.root_id, command.source, command.destination)
+            logger.exception("Index mutation %s -> %s failed", command.source, command.destination)
             diagnostic = MediaIndexDiagnostic(
-                command.root_id, command.destination, "mutation_failed", "Filesystem operation completed, but indexing failed."
+                command.destination, "mutation_failed", "Filesystem operation completed, but indexing failed."
             )
-            self._dispatch(command.root_id, k.MutationNotIndexed(command.source, command.destination, diagnostic))
+            self._dispatch(k.MutationNotIndexed(command.source, command.destination, diagnostic))
             command.result.set_exception(
                 MediaIndexMutationError(
                     "Filesystem operation succeeded but indexing failed. The file remains at the destination; "
@@ -197,16 +185,16 @@ class MediaIndexReconciler:
             )
             raise
         else:
-            self._dispatch(command.root_id, k.AcknowledgeMutation(command.source, command.destination, record))
+            self._dispatch(k.AcknowledgeMutation(command.source, command.destination, record))
             command.result.set_result(None)
 
-    def _dispatch(self, root_id: str, message: k.KnowledgeMessage) -> list[k.KnowledgeEvent]:
+    def _dispatch(self, message: k.KnowledgeMessage) -> list[k.KnowledgeEvent]:
         """Hand a fact or command to the knowledge and react to what it decided."""
-        events = self.view.handle(root_id, message)
+        events = self.view.handle(message)
         for event in events:
             match event:
                 case k.ReconciliationNeeded():
-                    self.request_reconciliation(root_id)
+                    self.request_reconciliation()
                 case (
                     k.FilesLearned()
                     | k.FilesUpdated()
@@ -230,9 +218,9 @@ class MediaIndexReconciler:
                     pass
         return events
 
-    def _open(self, root_id: str, message: k.PassStarted | k.LightPassStarted) -> int:
+    def _open(self, message: k.PassStarted | k.LightPassStarted) -> int:
         """Open a pass and answer the token its observations carry."""
-        for event in self._dispatch(root_id, message):
+        for event in self._dispatch(message):
             match event:
                 case k.PassOpened(as_of) | k.LightPassOpened(as_of):
                     return as_of
@@ -245,13 +233,13 @@ class MediaIndexReconciler:
         return datetime.now(timezone.utc).isoformat()
 
     # Observation shared by full passes and light-pass subtree walks.
-    def _observe_walk(self, root_id: str, start: str, as_of: int) -> _Walk | None:
-        """Walk a root or subtree and report what it saw in batches; None once stopping."""
+    def _observe_walk(self, start: str, as_of: int) -> _Walk | None:
+        """Walk the root or a subtree and report what it saw in batches; None once stopping."""
         walk = _Walk()
         files: list[FileMetadata] = []
         directories: list[DirectoryMetadata] = []
         steps = 0
-        observations = self.service.walk_index(root_id, start)
+        observations = self.service.walk_index(start)
         try:
             for observation in observations:
                 if not self._checkpoint():
@@ -273,130 +261,128 @@ class MediaIndexReconciler:
                 if steps >= self.batch_size:
                     if not self._checkpoint():
                         return None
-                    self._report(root_id, files, directories, as_of)
+                    self._report(files, directories, as_of)
                     steps = 0
             if not self._checkpoint():
                 return None
-            self._report(root_id, files, directories, as_of)
+            self._report(files, directories, as_of)
         finally:
             observations.close()
         return walk
 
-    def _report(self, root_id: str, files: list[FileMetadata], directories: list[DirectoryMetadata], as_of: int) -> None:
+    def _report(self, files: list[FileMetadata], directories: list[DirectoryMetadata], as_of: int) -> None:
         if directories:
-            self._dispatch(root_id, k.DirectoriesObserved(tuple(directories), as_of))
+            self._dispatch(k.DirectoriesObserved(tuple(directories), as_of))
         if files:
-            self._dispatch(root_id, k.FilesObserved(tuple(files), as_of))
+            self._dispatch(k.FilesObserved(tuple(files), as_of))
         files.clear()
         directories.clear()
 
     # Full passes.
-    def _remove_unseen(self, root_id: str, walk: _Walk, as_of: int) -> bool:
+    def _remove_unseen(self, walk: _Walk, as_of: int) -> bool:
         """After a complete full pass, report the known files and directories it did not see, in batches with checkpoints."""
-        stale = [path for path in self.view.paths(root_id) if path not in walk.files]
+        stale = [path for path in self.view.paths() if path not in walk.files]
         for start in range(0, len(stale), self.batch_size):
             if not self._checkpoint():
                 return False
-            self._dispatch(root_id, k.PathsObservedAbsent(tuple(stale[start : start + self.batch_size]), as_of))
-        directories = tuple(path for path in self.view.directory_paths(root_id) if path not in walk.directories)
+            self._dispatch(k.PathsObservedAbsent(tuple(stale[start : start + self.batch_size]), as_of))
+        directories = tuple(path for path in self.view.directory_paths() if path not in walk.directories)
         if directories:
             if not self._checkpoint():
                 return False
-            self._dispatch(root_id, k.DirectoriesObservedAbsent(directories, as_of))
+            self._dispatch(k.DirectoriesObservedAbsent(directories, as_of))
         return not self._stop.is_set()
 
-    def _scan(self, root_id: str) -> None:
-        as_of = self._open(root_id, k.PassStarted())
+    def _scan(self) -> None:
+        as_of = self._open(k.PassStarted())
         try:
-            walk = self._observe_walk(root_id, "", as_of)
+            walk = self._observe_walk("", as_of)
             if walk is None:
                 return
             if walk.errors:
-                self._dispatch(root_id, k.PassIncomplete(as_of, walk.diagnostics(root_id), self._now()))
+                self._dispatch(k.PassIncomplete(as_of, walk.diagnostics(), self._now()))
                 return
-            if not self._remove_unseen(root_id, walk, as_of):
+            if not self._remove_unseen(walk, as_of):
                 return
-            self._dispatch(root_id, k.PassCompleted(as_of, self._now()))
+            self._dispatch(k.PassCompleted(as_of, self._now()))
         except OSError, MediaAccessError:
-            logger.exception("Index reconciliation for %s failed", root_id)
-            diagnostic = MediaIndexDiagnostic(root_id, ".", "reconciliation_failed", "Index reconciliation failed; it will retry.")
-            self._dispatch(root_id, k.PassFailed(diagnostic))
+            logger.exception("Index reconciliation failed")
+            diagnostic = MediaIndexDiagnostic(".", "reconciliation_failed", "Index reconciliation failed; it will retry.")
+            self._dispatch(k.PassFailed(diagnostic))
         finally:
-            self._dispatch(root_id, k.ForgetProtections())
-            # Light passes of this root wait one interval after any full pass of it.
-            self._next_light[root_id] = time.monotonic() + self.configuration.light_pass_interval_seconds
+            self._dispatch(k.ForgetProtections())
+            # Light passes wait one interval after any full pass.
+            self._next_light = time.monotonic() + self.configuration.light_pass_interval_seconds
             if self._stop.is_set():
-                cancelled = MediaIndexDiagnostic(root_id, ".", "cancelled", "Reconciliation was cancelled.")
-                self._dispatch(root_id, k.PassCancelled(cancelled, self._now()))
+                cancelled = MediaIndexDiagnostic(".", "cancelled", "Reconciliation was cancelled.")
+                self._dispatch(k.PassCancelled(cancelled, self._now()))
 
     # Light passes.
-    def _light(self, root_id: str) -> None:
+    def _light(self) -> None:
         """Check every known directory's time, list the changed ones and walk subdirectories they reveal."""
-        as_of = self._open(root_id, k.LightPassStarted())
+        as_of = self._open(k.LightPassStarted())
         try:
-            for directory in self.view.directory_paths(root_id):
+            for directory in self.view.directory_paths():
                 if not self._checkpoint():
                     return
-                known = self.view.directory(root_id, directory)
+                known = self.view.directory(directory)
                 if known is None:  # Forgotten earlier in this pass, with its parent's listing.
                     continue
-                observed = self.service.observe_directory(root_id, directory)
+                observed = self.service.observe_directory(directory)
                 match observed:
                     case MediaIndexDiagnostic():
-                        self._dispatch(root_id, k.DirectoryUnobservable(observed, as_of))
+                        self._dispatch(k.DirectoryUnobservable(observed, as_of))
                         continue
                     case DirectoryMetadata(modified_at_ns=modified_at_ns):
                         if modified_at_ns == known.modified_at_ns:
                             continue
-                listing = self.service.list_directory(root_id, directory)
+                listing = self.service.list_directory(directory)
                 match listing:
                     case MediaIndexDiagnostic():
-                        self._dispatch(root_id, k.DirectoryUnobservable(listing, as_of))
+                        self._dispatch(k.DirectoryUnobservable(listing, as_of))
                         continue
                     case DirectoryListing() | ExcludedDirectory():
-                        events = self._dispatch(root_id, k.DirectoryListed(listing, as_of))
+                        events = self._dispatch(k.DirectoryListed(listing, as_of))
                 for event in events:
                     match event:
                         case k.UnknownDirectoriesFound(paths):
                             for path in paths:
-                                if not self._walk_subtree(root_id, path, as_of):
+                                if not self._walk_subtree(path, as_of):
                                     return
                         case _:
                             pass
-            self._dispatch(root_id, k.LightPassEnded(as_of, self._now()))
+            self._dispatch(k.LightPassEnded(as_of, self._now()))
         except OSError, MediaAccessError:
-            logger.exception("Light pass for %s failed", root_id)
-            diagnostic = MediaIndexDiagnostic(root_id, ".", "light_pass_failed", "Light pass failed; it will retry.")
-            self._dispatch(root_id, k.DirectoryUnobservable(diagnostic, as_of))
-            self._dispatch(root_id, k.LightPassEnded(as_of, self._now()))
+            logger.exception("Light pass failed")
+            diagnostic = MediaIndexDiagnostic(".", "light_pass_failed", "Light pass failed; it will retry.")
+            self._dispatch(k.DirectoryUnobservable(diagnostic, as_of))
+            self._dispatch(k.LightPassEnded(as_of, self._now()))
         finally:
-            self._dispatch(root_id, k.ForgetProtections())
-            self._next_light[root_id] = time.monotonic() + self.configuration.light_pass_interval_seconds
+            self._dispatch(k.ForgetProtections())
+            self._next_light = time.monotonic() + self.configuration.light_pass_interval_seconds
 
-    def _walk_subtree(self, root_id: str, path: str, as_of: int) -> bool:
-        walk = self._observe_walk(root_id, path, as_of)
+    def _walk_subtree(self, path: str, as_of: int) -> bool:
+        walk = self._observe_walk(path, as_of)
         if walk is None:
             return False
-        message = k.SubtreeWalked(path, frozenset(walk.files), frozenset(walk.directories), walk.diagnostics(root_id), as_of)
-        self._dispatch(root_id, message)
+        message = k.SubtreeWalked(path, frozenset(walk.files), frozenset(walk.directories), walk.diagnostics(), as_of)
+        self._dispatch(message)
         return True
 
     # Scheduling.
     def _due(self) -> _Work | None:
-        """Work to do now: a full cycle first, then requested full passes, then due light passes."""
+        """Work to do now: a full cycle first, then a requested full pass, then a due light pass."""
         now = time.monotonic()
         with self._queue_lock:
             if now >= self._next_full:
                 # Rescheduled by _run when the cycle ends, so the interval is idle time between cycles.
                 self._next_full = float("inf")
-                self._requested.clear()
-                return FullCycle(list(self.root_ids))
+                self._requested = False
+                return FullCycle()
             if self._requested:
-                roots = [root_id for root_id in self.root_ids if root_id in self._requested]
-                self._requested.clear()
-                return RequestedPasses(roots)
-        light = [root_id for root_id in self.root_ids if now >= self._next_light[root_id]]
-        return LightPasses(light) if light else None
+                self._requested = False
+                return RequestedPass()
+        return LightPass() if now >= self._next_light else None
 
     def _wait(self) -> _Work | None:
         while not self._stop.is_set():
@@ -406,25 +392,22 @@ class MediaIndexReconciler:
             work = self._due()
             if work is not None:
                 return work
-            deadline = min(self._next_full, *self._next_light.values())
+            deadline = min(self._next_full, self._next_light)
             self._wake.wait(min(max(deadline - time.monotonic(), 0), threading.TIMEOUT_MAX))
         return None
 
     def _perform(self, work: _Work) -> None:
         match work:
-            case FullCycle(roots) | RequestedPasses(roots):
-                for root_id in roots:
-                    if not self._checkpoint():
-                        return
-                    self._scan(root_id)
-            case LightPasses(roots):
-                for root_id in roots:
-                    if not self._checkpoint():
-                        return
-                    if self.view.light_pass_allowed(root_id):
-                        self._light(root_id)
-                    else:
-                        self._next_light[root_id] = time.monotonic() + self.configuration.light_pass_interval_seconds
+            case FullCycle() | RequestedPass():
+                if self._checkpoint():
+                    self._scan()
+            case LightPass():
+                if not self._checkpoint():
+                    return
+                if self.view.light_pass_allowed():
+                    self._light()
+                else:
+                    self._next_light = time.monotonic() + self.configuration.light_pass_interval_seconds
 
     def _run(self) -> None:
         try:
@@ -442,15 +425,14 @@ class MediaIndexReconciler:
                         case FullCycle():
                             with self._queue_lock:
                                 self._next_full = time.monotonic() + self.configuration.reconcile_interval_seconds
-                        case RequestedPasses() | LightPasses():
+                        case RequestedPass() | LightPass():
                             pass
         except Exception as error:
             logger.exception("Media index worker failed")
             if not self._started.is_set():
                 self._startup_error = error
-            for root_id in self.root_ids:
-                diagnostic = MediaIndexDiagnostic(root_id, ".", "worker_failed", "Index worker failed; see stderr for operational details.")
-                self._dispatch(root_id, k.WorkerFailed(diagnostic))
+            diagnostic = MediaIndexDiagnostic(".", "worker_failed", "Index worker failed; see stderr for operational details.")
+            self._dispatch(k.WorkerFailed(diagnostic))
         finally:
             with self._queue_lock:
                 self._accepting = False

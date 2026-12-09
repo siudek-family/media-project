@@ -36,7 +36,6 @@ class TagReader(Protocol):
     def read_tags(self, paths: Sequence[Path]) -> dict[Path, dict[str, object]]: ...
 
 
-type CacheKey = tuple[str, str]
 type CacheEntry = tuple[int, str, CaptureDate | None]
 
 
@@ -50,10 +49,11 @@ class CaptureDateReader:
         self.reader = reader
         self.zone = zone
         self.local_cameras = local_cameras
-        self._cache: dict[CacheKey, CacheEntry] = {}
+        # Keyed by relative path.
+        self._cache: dict[str, CacheEntry] = {}
         self._lock = threading.Lock()
 
-    def lookup(self, root_id: str, batch: Sequence[Candidate], records: Mapping[str, FileMetadata]) -> dict[str, CaptureDate | None]:
+    def lookup(self, batch: Sequence[Candidate], records: Mapping[str, FileMetadata]) -> dict[str, CaptureDate | None]:
         """Capture dates per relative path; unsafe, unreadable or failed files map to None and are not cached."""
         result: dict[str, CaptureDate | None] = {}
         to_read: dict[Path, tuple[str, FileMetadata]] = {}
@@ -63,55 +63,55 @@ class CaptureDateReader:
             if record is None:
                 continue
             with self._lock:
-                cached = self._cache.get((root_id, item.relative_path))
+                cached = self._cache.get(item.relative_path)
             if cached is not None and cached[:2] == (record.size_bytes, record.modified_at):
                 result[item.relative_path] = cached[2]
                 continue
             try:
-                to_read[self.service.metadata_read_path(root_id, item.relative_path)] = (item.relative_path, record)
+                to_read[self.service.metadata_read_path(item.relative_path)] = (item.relative_path, record)
             except (OSError, MediaAccessError) as error:
-                logger.info("Skipping metadata of %s/%s: %s", root_id, item.relative_path, error)
+                logger.info("Skipping metadata of %s: %s", item.relative_path, error)
         if not to_read:
             return result
         try:
             tags = self.reader.read_tags(list(to_read))
         except ExiftoolFailed as error:
-            logger.warning("Metadata read for %d files in %s failed: %s", len(to_read), root_id, error)
+            logger.warning("Metadata read for %d files failed: %s", len(to_read), error)
             return result
         with self._lock:
             for path, (relative_path, record) in to_read.items():
                 date = capture_date(tags[path], self.zone, self.local_cameras) if path in tags else None
                 result[relative_path] = date
                 if path in tags:
-                    self._cache[(root_id, relative_path)] = (record.size_bytes, record.modified_at, date)
+                    self._cache[relative_path] = (record.size_bytes, record.modified_at, date)
         return result
 
-    def capture_date_of(self, root_id: str, relative_path: str) -> CaptureDate | None:
+    def capture_date_of(self, relative_path: str) -> CaptureDate | None:
         """The capture date of one live file for the rename check (design D5): from the cache when size and modification
         time are unchanged, otherwise read now. Raises the path, exiftool unavailable or exiftool failed errors."""
-        record = FileMetadata(**self.service.get_file_info(root_id, relative_path))
+        record = FileMetadata(**self.service.get_file_info(relative_path))
         with self._lock:
-            cached = self._cache.get((root_id, record.relative_path))
+            cached = self._cache.get(record.relative_path)
         if cached is not None and cached[:2] == (record.size_bytes, record.modified_at):
             return cached[2]
-        path = self.service.metadata_read_path(root_id, record.relative_path)
+        path = self.service.metadata_read_path(record.relative_path)
         tags = self.reader.read_tags([path])
         if path not in tags:
             return None
         date = capture_date(tags[path], self.zone, self.local_cameras)
         with self._lock:
-            self._cache[(root_id, record.relative_path)] = (record.size_bytes, record.modified_at, date)
+            self._cache[record.relative_path] = (record.size_bytes, record.modified_at, date)
         return date
 
-    def purge(self, root_id: str, indexed: Collection[str]) -> None:
-        """Drop cached entries of a root whose paths are no longer indexed."""
+    def purge(self, indexed: Collection[str]) -> None:
+        """Drop cached entries whose paths are no longer indexed."""
         with self._lock:
-            for key in [key for key in self._cache if key[0] == root_id and key[1] not in indexed]:
+            for key in [key for key in self._cache if key not in indexed]:
                 del self._cache[key]
 
-    def cached(self, root_id: str, relative_path: str) -> bool:
+    def cached(self, relative_path: str) -> bool:
         with self._lock:
-            return (root_id, relative_path) in self._cache
+            return relative_path in self._cache
 
 
 CandidateState = Literal["pending", "computing", "ready", "unavailable"]
@@ -122,7 +122,23 @@ class _Stopped(Exception):
 
 
 class _Superseded(Exception):
-    """Raised from a lookup when the root's index changed during the walk; a new walk starts after the changes settle."""
+    """Raised from a lookup when the index changed during the walk; a new walk starts after the changes settle."""
+
+
+@dataclass(frozen=True)
+class _Quiet:
+    """No index change waits for a recomputation."""
+
+
+@dataclass(frozen=True)
+class _Dirty:
+    """Index changes wait for a recomputation: the monotonic times of the first and the latest since the last one started."""
+
+    first: float
+    last: float
+
+
+type _Debounce = _Quiet | _Dirty
 
 
 @dataclass
@@ -134,9 +150,9 @@ class RootCandidates:
 
 
 class CandidateWorker:
-    """Recomputes each root's lists on its own thread, after index changes settle, never inside index traversal.
+    """Recomputes the root's lists on its own thread, after index changes settle, never inside index traversal.
 
-    A root is skipped until its first full pass in this process has ended, so metadata reads never compete with
+    Nothing is computed until the first full pass in this process has ended, so metadata reads never compete with
     initial discovery; the end of that pass triggers the first computation.
     """
 
@@ -147,8 +163,8 @@ class CandidateWorker:
         self.dates = dates
         self.debounce_seconds = debounce_seconds
         self.debounce_cap_seconds = debounce_cap_seconds
-        self._results: dict[str, RootCandidates] = {}
-        self._dirty: dict[str, tuple[float, float]] = {}
+        self._result = RootCandidates()
+        self._debounce: _Debounce = _Quiet()
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -164,64 +180,62 @@ class CandidateWorker:
         if self._thread.ident is not None:
             self._thread.join()
 
-    def notify(self, root_id: str) -> None:
-        """Index listener: mark the root for recomputation once changes have been quiet for the debounce time."""
+    def notify(self) -> None:
+        """Index listener: mark the lists for recomputation once changes have been quiet for the debounce time."""
         now = time.monotonic()
         with self._lock:
-            first = self._dirty.get(root_id, (now, now))[0]
-            self._dirty[root_id] = (first, now)
+            match self._debounce:
+                case _Quiet():
+                    self._debounce = _Dirty(now, now)
+                case _Dirty(first, _):
+                    self._debounce = _Dirty(first, now)
         self._wake.set()
 
-    def _due(self) -> tuple[list[str], float]:
-        """Roots ready to recompute and the seconds until the next one is."""
+    def _due(self) -> float | None:
+        """None when a recomputation is due now (and no longer pending), otherwise the seconds to wait."""
         now = time.monotonic()
-        due: list[str] = []
-        wait = threading.TIMEOUT_MAX
         with self._lock:
-            for root_id, (first, last) in list(self._dirty.items()):
-                deadline = min(last + self.debounce_seconds, first + self.debounce_cap_seconds)
-                if deadline <= now:
-                    due.append(root_id)
-                    del self._dirty[root_id]
-                else:
-                    wait = min(wait, deadline - now)
-        return due, wait
+            match self._debounce:
+                case _Quiet():
+                    return threading.TIMEOUT_MAX
+                case _Dirty(first, last):
+                    deadline = min(last + self.debounce_seconds, first + self.debounce_cap_seconds)
+                    if deadline > now:
+                        return deadline - now
+                    self._debounce = _Quiet()
+                    return None
 
     def _run(self) -> None:
         while not self._stop.is_set():
             self._wake.clear()
-            due, wait = self._due()
-            for root_id in due:
-                if self._stop.is_set():
-                    return
-                self._compute(root_id)
-            if not due:
+            wait = self._due()
+            if wait is None:
+                self._compute()
+            else:
                 self._wake.wait(wait)
 
-    def _compute(self, root_id: str) -> None:
-        if not self.view.full_pass_ended(root_id):
+    def _compute(self) -> None:
+        if not self.view.full_pass_ended():
             return
         with self._lock:
-            current = self._results.setdefault(root_id, RootCandidates())
+            current = self._result
             current.state = "computing"
-        revision, paths = self.view.snapshot_paths(root_id)
+        revision, paths = self.view.snapshot_paths()
         fixes: CandidateLists | None = None
 
         def lookup(batch: list[Candidate]) -> Mapping[str, CaptureDate | None]:
             if self._stop.is_set():
                 raise _Stopped
             with self._lock:
-                if root_id in self._dirty:
+                if isinstance(self._debounce, _Dirty):
                     raise _Superseded
-            records = {
-                item.relative_path: record for item in batch if (record := self.view.record(root_id, item.relative_path)) is not None
-            }
-            return self.dates.lookup(root_id, batch, records)
+            records = {item.relative_path: record for item in batch if (record := self.view.record(item.relative_path)) is not None}
+            return self.dates.lookup(batch, records)
 
         def progress(partial: CandidateLists) -> None:
-            # Until a root has complete lists, show the walk's progress; later runs keep the last complete result.
+            # Until there are complete lists, show the walk's progress; later runs keep the last complete result.
             with self._lock:
-                if current.computed_revision is None and self._results.get(root_id) is current:
+                if current.computed_revision is None and self._result is current:
                     current.lists = partial
 
         try:
@@ -230,34 +244,33 @@ class CandidateWorker:
             fixes = find_format_fixes(paths, folders=folders)
             lists = build_lists(paths, lookup, progress=progress, fixes=fixes, folders=folders)
         except _Stopped, _Superseded:
-            # Abandoned: the published lists stay until the next computation, which a superseded root has pending.
+            # Abandoned: the published lists stay until the next computation, which a superseded walk has pending.
             return
         except ExiftoolUnavailable as error:
-            logger.warning("Rename candidates for %s are unavailable: %s", root_id, error)
+            logger.warning("Rename candidates are unavailable: %s", error)
             result = RootCandidates("unavailable", None, fixes, f"Metadata reading is unavailable: {error}")
         except Exception:
-            logger.exception("Rename candidates for %s failed", root_id)
+            logger.exception("Rename candidates failed")
             result = RootCandidates("unavailable", None, fixes, "Computing rename candidates failed; see server logs.")
         else:
-            self.dates.purge(root_id, set(paths))
+            self.dates.purge(set(paths))
             result = RootCandidates("ready", revision, lists)
         with self._lock:
-            self._results[root_id] = result
+            self._result = result
 
-    def candidates(self, root_id: str) -> dict[str, object]:
-        """The tool response for one root (design D8); unknown roots raise the index's configuration error."""
-        status = self.view.status(root_id)
+    def candidates(self) -> dict[str, object]:
+        """The tool response (design D8)."""
+        status = self.view.status()
         with self._lock:
-            result = self._results.get(root_id, RootCandidates())
+            result = self._result
             lists = result.lists
-            pending = root_id in self._dirty
+            pending = isinstance(self._debounce, _Dirty)
         if lists is not None:
-            lists = self._indexed_only(root_id, lists)
+            lists = self._indexed_only(lists)
         computed = result.computed_revision
         state = status["state"]
         verified = isinstance(state, dict) and state["name"] in ("ready", "reconciling")
         return {
-            "root_id": root_id,
             "state": result.state,
             "index_revision": status["revision"],
             "computed_revision": computed,
@@ -273,16 +286,16 @@ class CandidateWorker:
             "error": result.error,
         }
 
-    def _indexed_only(self, root_id: str, lists: CandidateLists) -> CandidateLists:
+    def _indexed_only(self, lists: CandidateLists) -> CandidateLists:
         """The lists without entries whose path the index no longer holds; flags and the format-fix total stay as computed."""
         indexed = lists.copy()
-        indexed.rename_candidates = [item for item in lists.rename_candidates if self._indexed(root_id, item.relative_path)]
-        indexed.misplaced = [item for item in lists.misplaced if self._indexed(root_id, item.relative_path)]
-        indexed.format_fixes = [item for item in lists.format_fixes if self._indexed(root_id, item.relative_path)]
+        indexed.rename_candidates = [item for item in lists.rename_candidates if self._indexed(item.relative_path)]
+        indexed.misplaced = [item for item in lists.misplaced if self._indexed(item.relative_path)]
+        indexed.format_fixes = [item for item in lists.format_fixes if self._indexed(item.relative_path)]
         return indexed
 
-    def _indexed(self, root_id: str, relative_path: str) -> bool:
-        return self.view.record(root_id, relative_path) is not None
+    def _indexed(self, relative_path: str) -> bool:
+        return self.view.record(relative_path) is not None
 
 
 def _misplaced_entry(item: Misplaced) -> dict[str, object]:

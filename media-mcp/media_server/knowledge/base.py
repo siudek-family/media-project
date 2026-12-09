@@ -1,11 +1,10 @@
-"""`KnowledgeBase` holds the knowledge of every root behind one lock and serves queries to any thread."""
+"""`KnowledgeBase` holds the knowledge of the media root behind one lock and serves queries to any thread."""
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable
 
-from media_server.errors import MediaConfigurationError
 from media_server.knowledge.events import KnowledgeEvent, notifies_listeners
 from media_server.knowledge.messages import KnowledgeMessage
 from media_server.knowledge.root import DirectoryKnowledge, RootKnowledge, prefix_bounds
@@ -14,82 +13,75 @@ from media_server.media_index import FileMetadata, summarize_extensions
 
 
 class KnowledgeBase:
-    """The knowledge of every root. Changed only by the reconciler thread through `handle`; queried from any thread."""
+    """The knowledge of the media root. Changed only by the reconciler thread through `handle`; queried from any thread."""
 
-    def __init__(self, root_ids: list[str]) -> None:
-        self._roots = {root_id: RootKnowledge(root_id) for root_id in root_ids}
+    def __init__(self) -> None:
+        self._root = RootKnowledge()
         self._lock = threading.Lock()
-        self._listeners: list[Callable[[str], None]] = []
+        self._listeners: list[Callable[[], None]] = []
 
-    def subscribe(self, listener: Callable[[str], None]) -> None:
-        """Call listener(root_id), outside the lock, after a root's records change or a full pass ends."""
+    def subscribe(self, listener: Callable[[], None]) -> None:
+        """Call listener(), outside the lock, after the root's records change or a full pass ends."""
         self._listeners.append(listener)
 
-    def _root(self, root_id: str) -> RootKnowledge:
-        if root_id not in self._roots:
-            raise MediaConfigurationError(f"Unknown media root: {root_id}")
-        return self._roots[root_id]
-
-    def handle(self, root_id: str, message: KnowledgeMessage) -> list[KnowledgeEvent]:
+    def handle(self, message: KnowledgeMessage) -> list[KnowledgeEvent]:
         with self._lock:
-            events = self._root(root_id).handle(message)
+            events = self._root.handle(message)
         if any(notifies_listeners(event) for event in events):
             for listener in self._listeners:
-                listener(root_id)
+                listener()
         return events
 
-    def paths(self, root_id: str, prefix: str = "") -> list[str]:
+    def paths(self, prefix: str = "") -> list[str]:
         """Snapshot of known relative file paths, optionally only those below a directory prefix."""
         with self._lock:
-            return self._root(root_id).paths(prefix)
+            return self._root.paths(prefix)
 
-    def snapshot_paths(self, root_id: str) -> tuple[int, list[str]]:
-        """The revision and the sorted known paths of a root, taken together."""
+    def snapshot_paths(self) -> tuple[int, list[str]]:
+        """The revision and the sorted known paths, taken together."""
         with self._lock:
-            root = self._root(root_id)
-            return root.revision, list(root.keys)
+            return self._root.revision, list(self._root.keys)
 
-    def record(self, root_id: str, path: str) -> FileMetadata | None:
+    def record(self, path: str) -> FileMetadata | None:
         """Known record at a relative path, or None; internal accessor, not exposed as a tool."""
         with self._lock:
-            return self._root(root_id).records.get(path)
+            return self._root.records.get(path)
 
-    def has_descendants(self, root_id: str, prefix: str) -> bool:
+    def has_descendants(self, prefix: str) -> bool:
         with self._lock:
-            start, end = prefix_bounds(self._root(root_id).keys, prefix)
+            start, end = prefix_bounds(self._root.keys, prefix)
             return start < end
 
-    def directory_paths(self, root_id: str) -> list[str]:
+    def directory_paths(self) -> list[str]:
         """Known directories, sorted so that every parent comes before its children."""
         with self._lock:
-            return sorted(self._root(root_id).directories)
+            return sorted(self._root.directories)
 
-    def directory(self, root_id: str, path: str) -> DirectoryKnowledge | None:
+    def directory(self, path: str) -> DirectoryKnowledge | None:
         """What is known about a directory, or None when it is not known."""
         with self._lock:
-            return self._root(root_id).directories.get(path)
+            return self._root.directories.get(path)
 
-    def full_pass_ended(self, root_id: str) -> bool:
+    def full_pass_ended(self) -> bool:
         """Whether a full pass of the root has ended with an outcome in this process."""
         with self._lock:
-            return self._root(root_id).full_pass_ended
+            return self._root.full_pass_ended
 
-    def light_pass_allowed(self, root_id: str) -> bool:
+    def light_pass_allowed(self) -> bool:
         with self._lock:
-            return self._root(root_id).light_pass_allowed()
+            return self._root.light_pass_allowed()
 
-    def state(self, root_id: str) -> RootState:
+    def state(self) -> RootState:
         with self._lock:
-            return self._root(root_id).state
+            return self._root.state
 
-    def status(self, root_id: str) -> dict[str, object]:
+    def status(self) -> dict[str, object]:
         with self._lock:
-            return self._root(root_id).status()
+            return self._root.status()
 
-    def stats(self, root_id: str) -> dict[str, object]:
+    def stats(self) -> dict[str, object]:
         """Status fields plus collection statistics; the lock is held only to copy per-extension totals."""
         with self._lock:
-            root = self._root(root_id)
-            status = root.status()
-            extensions = root.extension_totals()
+            status = self._root.status()
+            extensions = self._root.extension_totals()
         return {**status, **summarize_extensions(extensions)}

@@ -1,6 +1,7 @@
 {
-  "media_roots": {
-    "rodzinne": "/mnt/media/source/Rodzinne"
-  },
-  "catalog_root": "/mnt/media/catalog"
+  "media_root": "/mnt/media/source/Rodzinne",
+  "catalog_root": "/mnt/media/catalog",
+  "index": {
+    "reconcile_interval_seconds": 1200
+  }
 }
