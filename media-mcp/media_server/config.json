@@ -3,5 +3,6 @@
   "catalog_root": "/mnt/media/catalog",
   "index": {
     "reconcile_interval_seconds": 1200
-  }
+  },
+  "quicktime_local_time": [{"make": "NIKON DIGITAL CAMERA", "model": "S3"}]
 }
