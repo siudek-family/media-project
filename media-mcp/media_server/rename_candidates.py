@@ -121,6 +121,10 @@ class _Stopped(Exception):
     """Raised from a lookup when the worker is stopping, to abandon a long walk."""
 
 
+class _Superseded(Exception):
+    """Raised from a lookup when the root's index changed during the walk; a new walk starts after the changes settle."""
+
+
 @dataclass
 class RootCandidates:
     state: CandidateState = "pending"
@@ -206,6 +210,9 @@ class CandidateWorker:
         def lookup(batch: list[Candidate]) -> Mapping[str, CaptureDate | None]:
             if self._stop.is_set():
                 raise _Stopped
+            with self._lock:
+                if root_id in self._dirty:
+                    raise _Superseded
             records = {
                 item.relative_path: record for item in batch if (record := self.view.record(root_id, item.relative_path)) is not None
             }
@@ -222,7 +229,8 @@ class CandidateWorker:
             folders: FolderNames = {}
             fixes = find_format_fixes(paths, folders=folders)
             lists = build_lists(paths, lookup, progress=progress, fixes=fixes, folders=folders)
-        except _Stopped:
+        except _Stopped, _Superseded:
+            # Abandoned: the published lists stay until the next computation, which a superseded root has pending.
             return
         except ExiftoolUnavailable as error:
             logger.warning("Rename candidates for %s are unavailable: %s", root_id, error)
@@ -243,6 +251,8 @@ class CandidateWorker:
             result = self._results.get(root_id, RootCandidates())
             lists = result.lists
             pending = root_id in self._dirty
+        if lists is not None:
+            lists = self._indexed_only(root_id, lists)
         computed = result.computed_revision
         state = status["state"]
         verified = isinstance(state, dict) and state["name"] in ("ready", "reconciling")
@@ -262,6 +272,17 @@ class CandidateWorker:
             "format_fixes_total": lists.format_fixes_total if lists else 0,
             "error": result.error,
         }
+
+    def _indexed_only(self, root_id: str, lists: CandidateLists) -> CandidateLists:
+        """The lists without entries whose path the index no longer holds; flags and the format-fix total stay as computed."""
+        indexed = lists.copy()
+        indexed.rename_candidates = [item for item in lists.rename_candidates if self._indexed(root_id, item.relative_path)]
+        indexed.misplaced = [item for item in lists.misplaced if self._indexed(root_id, item.relative_path)]
+        indexed.format_fixes = [item for item in lists.format_fixes if self._indexed(root_id, item.relative_path)]
+        return indexed
+
+    def _indexed(self, root_id: str, relative_path: str) -> bool:
+        return self.view.record(root_id, relative_path) is not None
 
 
 def _misplaced_entry(item: Misplaced) -> dict[str, object]:
