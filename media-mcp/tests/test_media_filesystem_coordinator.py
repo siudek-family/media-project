@@ -208,12 +208,12 @@ def test_acknowledged_rename_and_moves_change_eligibility(tmp_path: Path) -> Non
         destination = coordinator.service.rename_media_file("source", "renamed")
         coordinator.acknowledge_mutation("source", destination)
         assert paths(coordinator) == ["renamed"]
-        destination = coordinator.service.move_media_file("renamed", "excluded/file")
+        destination = coordinator.service.move_media_file("renamed", "excluded")
         coordinator.acknowledge_mutation("renamed", destination)
         assert paths(coordinator) == []
-        destination = coordinator.service.move_media_file("excluded/file", "restored")
-        coordinator.acknowledge_mutation("excluded/file", destination)
-        assert paths(coordinator) == ["restored"]
+        destination = coordinator.service.move_media_file("excluded/renamed", ".")
+        coordinator.acknowledge_mutation("excluded/renamed", destination)
+        assert paths(coordinator) == ["renamed"]
     finally:
         coordinator.stop()
 
@@ -228,7 +228,7 @@ def pending(coordinator: MediaFilesystemCoordinator) -> bool:
 def test_mutation_cannot_be_undone_by_older_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, operation: str) -> None:
     coordinator = make_coordinator(tmp_path)
     root = tmp_path / "media"
-    destination = "album/destination" if operation == "move" else "destination"
+    destination = "album/source" if operation == "move" else "destination"
     if operation == "move":
         (root / "album").mkdir()
     (root / "source").write_bytes(b"x")
@@ -264,8 +264,10 @@ def test_mutation_cannot_be_undone_by_older_batches(tmp_path: Path, monkeypatch:
             monkeypatch.setattr(coordinator.view, "paths", snapshot)
             coordinator.request_reconciliation()
         assert paused.wait(5)
-        mutate = coordinator.service.move_media_file if operation == "move" else coordinator.service.rename_media_file
-        mutate("source", destination)
+        if operation == "move":
+            assert coordinator.service.move_media_file("source", "album") == destination
+        else:
+            coordinator.service.rename_media_file("source", destination)
         acknowledgement = pool.submit(coordinator.acknowledge_mutation, "source", destination)
         wait_for(lambda: pending(coordinator))
         release.set()

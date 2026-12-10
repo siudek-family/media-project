@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from media_server.errors import NamingRuleViolation
+from media_server.errors import MoveRuleViolation, NamingRuleViolation
 from media_server.normalization import (
     Candidate,
     CandidateLists,
@@ -16,6 +16,7 @@ from media_server.normalization import (
     build_lists,
     candidate,
     capture_date,
+    check_move_folder,
     find_format_fixes,
     locate,
     normalized_name,
@@ -740,3 +741,46 @@ def test_name_rule_for_a_name_with_a_leading_day() -> None:
     assert rule is not None and rule.expected == "20061020-201154.DSCN1111.mov"
     assert rule.accepts("20061020-201154.DSCN1111.mov") and rule.accepts("20061020-201154-1.DSCN1111.mov")
     assert not rule.accepts("20061020-201154.20061020_DSCN1111.mov")
+
+
+@pytest.mark.parametrize(
+    ("source", "folder"),
+    [
+        ("2001/02/a.jpg", "2001/03"),
+        ("2001/02/a.jpg", "1999/12"),
+        ("2001/02/Sylwester/a.jpg", "2001/01/Sylwester"),
+        ("2001/02/Sylwester/dzien1/a.jpg", "2001/01/Sylwester/dzien1"),
+        ("import/a.jpg", "2001/02"),
+        ("a.jpg", "2001/02"),
+        ("2001/a.jpg", "2001/02"),
+        ("2001/13/a.jpg", "2001/12"),
+        ("2001/02/Syl\nwester/a.jpg", "2001/01/Syl\nwester"),
+    ],
+)
+def test_move_may_change_the_month(source: str, folder: str) -> None:
+    check_move_folder(source, folder)
+
+
+@pytest.mark.parametrize(
+    ("source", "folder", "required"),
+    [
+        ("2001/02/a.jpg", "2001/02/Sylwester", "yyyy/MM"),
+        ("2001/02/a.jpg", "2001", "yyyy/MM"),
+        ("2001/02/a.jpg", "import", "yyyy/MM"),
+        ("2001/02/a.jpg", ".", "yyyy/MM"),
+        ("2001/02/a.jpg", "2001/13", "yyyy/MM"),
+        ("2001/02/a.jpg", "import/2001/03", "yyyy/MM"),
+        ("2001/02/Sylwester/a.jpg", "2001/01", "yyyy/MM/Sylwester"),
+        ("2001/02/Sylwester/a.jpg", "2001/01/Ferie", "yyyy/MM/Sylwester"),
+        ("2001/02/Sylwester/a.jpg", "2001/01/sylwester", "yyyy/MM/Sylwester"),
+        ("2001/02/Sylwester/a.jpg", "2001/01/Sylwester/dzien1", "yyyy/MM/Sylwester"),
+        ("2001/02/Sylwester/dzien1/a.jpg", "2001/01/Sylwester", "yyyy/MM/Sylwester/dzien1"),
+        ("2001/02/Syl\nwester/a.jpg", "2001/01", "yyyy/MM/Syl\nwester"),
+        ("import/a.jpg", "archiwum", "yyyy/MM"),
+        ("import/a.jpg", "2001/02/Sylwester", "yyyy/MM"),
+        ("2001/a.jpg", "2002", "yyyy/MM"),
+    ],
+)
+def test_move_may_not_change_the_level_or_event(source: str, folder: str, required: str) -> None:
+    with pytest.raises(MoveRuleViolation, match=f"to a folder {required}, where"):
+        check_move_folder(source, folder)

@@ -453,11 +453,25 @@ class MediaFileService:
         self._move_file(source_path, destination_path)
         return destination.relative_to(self._media_root.resolve()).as_posix()
 
-    def move_media_file(self, source_path: str, destination_path: str) -> str:
-        """Move a regular file to another existing directory of the media root."""
-        _, source = self._resolve_media_path(source_path)
-        _, destination = self._resolve_media_path(destination_path)
-        if source.parent == destination.parent:
-            raise InvalidMediaPath("Move requires a different directory; use rename instead.")
-        self._move_file(source_path, destination_path)
-        return destination.relative_to(self._media_root.resolve()).as_posix()
+    def move_media_file(self, source_path: str, destination_folder: str) -> str:
+        """Move a regular file to another existing directory of the media root, keeping its name."""
+        if not destination_folder:
+            raise InvalidMediaPath("A destination folder is required.")
+        root, source = self._resolve_media_path(source_path)
+        _, folder = self._resolve_media_path(destination_folder, allow_root=True)
+        if not source.is_file():
+            raise InvalidMediaPath("The source path is not a regular file.")
+        # A case-insensitive filesystem also opens a name typed in another case; moving under that name would rename the file.
+        typed = self._parse_relative_path(source_path)
+        if typed.name not in self.folder_entry_names(typed.parent.as_posix()):
+            raise InvalidMediaPath("The source file name must be spelled exactly as it is on disk, including case.")
+        if not folder.is_dir():
+            raise InvalidMediaPath("The destination folder must already exist; give a folder without a file name.")
+        if os.path.samefile(source.parent, folder):
+            raise InvalidMediaPath("The file is already in the destination folder; use rename to change its name.")
+        destination = folder / typed.name
+        if os.path.lexists(destination):
+            raise InvalidMediaPath("The destination folder already has a file or folder with that name; no overwrite.")
+        relative_destination = destination.relative_to(root).as_posix()
+        self._move_file(source_path, relative_destination)
+        return relative_destination

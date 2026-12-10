@@ -7,6 +7,7 @@
 ## 2. Instrumentation
 
 - [x] 2.1 Instrument tool calls, mutations, index passes, rename candidates and exiftool, and add the index gauges. Verify span names, outcomes, parents and path-free metrics in `tests/test_telemetry.py`.
+- [x] 2.2 Log the end of tool calls, index passes and rename-candidate computations inside their spans. Verify the trace IDs of the exported records in `tests/test_telemetry.py`.
 
 ## 3. Dashboard and documentation
 

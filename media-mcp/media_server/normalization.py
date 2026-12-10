@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from media_server.errors import NamingRuleViolation
+from media_server.errors import MoveRuleViolation, NamingRuleViolation
 
 LIST_LIMIT = 20
 LOOKUP_BATCH = 40
@@ -25,6 +25,8 @@ LOOKUP_BATCH = 40
 _DATED_PATH = re.compile(r"(\d{4})/(0[1-9]|1[0-2])/(?:([^/]+)/)?([^/]+)")
 # Reserved zone: directly in a root-level year folder, or deeper than an event folder. No naming rule yet.
 _RESERVED_PATH = re.compile(r"\d{4}/[^/]+|\d{4}/(?:0[1-9]|1[0-2])/[^/]+/[^/]+/.+")
+# A root-level yyyy/MM folder and the folders below it, if any.
+_MONTH_FOLDER = re.compile(r"\d{4}/(?:0[1-9]|1[0-2])(?:/(.+))?", re.DOTALL)
 _DATE_PREFIX = re.compile(r"(\d{8})-(\d{6})(?:-\d+)?\.")
 _DATE_VALUE = re.compile(r"(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?")
 _WHITESPACE = re.compile(r"\s+")
@@ -99,6 +101,20 @@ def locate(relative_path: str) -> Location:
     if _RESERVED_PATH.fullmatch(relative_path):
         return Location("reserved")
     return Location("free")
+
+
+def check_move_folder(source_path: str, destination_folder: str) -> None:
+    """Refuse a move that changes more than the yyyy/MM part of a file's folder (move design D6).
+
+    Whatever lies between yyyy/MM and the file must stay the same. A file outside yyyy/MM may only go directly into a
+    month folder. Both paths are root-relative and normalized.
+    """
+    source = _MONTH_FOLDER.fullmatch(source_path.rpartition("/")[0])
+    below_month = source.group(1) if source is not None else None
+    required = "yyyy/MM" if below_month is None else f"yyyy/MM/{below_month}"
+    destination = _MONTH_FOLDER.fullmatch(destination_folder)
+    if destination is None or destination.group(1) != below_month:
+        raise MoveRuleViolation(f"{source_path} may only be moved to a folder {required}, where yyyy/MM is a year and a month.")
 
 
 @dataclass(frozen=True)

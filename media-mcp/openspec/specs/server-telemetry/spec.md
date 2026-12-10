@@ -1,6 +1,10 @@
-# Spec Delta
+# server-telemetry Specification
 
-## ADDED Requirements
+## Purpose
+
+Lets an operator see what the server is doing and why it is slow or failing, through traces, metrics and logs that are exported only on request and never disturb the server.
+
+## Requirements
 
 ### Requirement: Telemetry is exported only when configured
 
@@ -25,6 +29,18 @@ Every tool call SHALL be traced, marked as failed when the tool reports an error
 #### Scenario: Background pass
 - **WHEN** a full or light index pass ends
 - **THEN** a span reports its outcome and its file, directory and error counts
+
+### Requirement: Logs lead from a trace to what happened
+
+The server SHALL log the end of every tool call, every full index pass and every successful rename-candidate computation within its span, so that the log record carries the trace ID. A failed tool call SHALL be logged as a warning with its reason. A light index pass SHALL be logged only when it listed files, met errors or failed.
+
+#### Scenario: Failed tool call
+- **WHEN** `get_file_info` is called for a missing file
+- **THEN** a warning with the reason carries the trace ID of that call
+
+#### Scenario: Light pass without changes
+- **WHEN** a light pass finds nothing changed
+- **THEN** it is traced but not logged
 
 ### Requirement: Telemetry does not disturb the server
 

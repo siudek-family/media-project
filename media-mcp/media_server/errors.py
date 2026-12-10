@@ -15,3 +15,7 @@ class MediaConfigurationError(MediaAccessError):
 
 class NamingRuleViolation(InvalidMediaPath):
     """Raised when a rename in the dated library does not apply the file's normalized name."""
+
+
+class MoveRuleViolation(InvalidMediaPath):
+    """Raised when a move would change more than the file's yyyy/MM folder."""

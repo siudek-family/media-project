@@ -73,7 +73,7 @@ def image_files(stats: dict) -> int | None:
 
 async def happy(pkg: Path, sb: Path) -> None:
     media = sb / "media"
-    for d in ["alpha/sub", "zeta", "2020/05/event"]:
+    for d in ["alpha/sub", "zeta", "2020/05/event", "2003/08/event"]:
         (media / d).mkdir(parents=True, exist_ok=True)
     (sb / "catalog").mkdir(exist_ok=True)
     (media / "alpha/photo.jpg").write_bytes(b"image-data")
@@ -99,7 +99,10 @@ async def happy(pkg: Path, sb: Path) -> None:
             await call(session, "create_inventory")
             print("[catalog]", sorted(path.relative_to(sb / "catalog").as_posix() for path in (sb / "catalog").rglob("*.json")))
             await call(session, "rename_media_file", source_path="alpha/photo.jpg", destination_path="alpha/renamed.jpg")
-            await call(session, "move_media_file", source_path="alpha/renamed.jpg", destination_path="alpha/sub/renamed.jpg")
+            await call(session, "move_media_file", source_path="alpha/renamed.jpg", destination_folder="2003/09")
+            await call(session, "move_media_file", source_path="alpha/renamed.jpg", destination_folder="alpha/sub")
+            await call(session, "move_media_file", source_path="2020/05/event/IMG 3.png", destination_folder="2003/08")
+            await call(session, "move_media_file", source_path="alpha/renamed.jpg", destination_folder="2003/08")
             for _ in range(50):
                 status = json.loads((await session.call_tool("get_media_index_status", {})).content[0].text)
                 if ready(status):
@@ -155,13 +158,13 @@ async def happy(pkg: Path, sb: Path) -> None:
             await call(session, "get_rename_candidates", root_id="nope")
             await call(session, "list_configured_roots")
             await call(session, "get_file_info", relative_path="../catalog/alpha/photo.jpg.json")
-            await call(session, "move_media_file", source_path="alpha/sub/renamed.jpg", destination_path="/etc/x.jpg")
+            await call(session, "move_media_file", source_path="2003/08/renamed.jpg", destination_folder="/etc")
             # remove a folder, then the whole root, while the server runs
             (media / "zeta/clip.mp4").unlink()
             (media / "zeta").rmdir()
             await call(session, "get_file_info", relative_path="zeta/clip.mp4")
             media.rename(sb / "media-gone")
-            await call(session, "get_file_info", relative_path="alpha/sub/renamed.jpg")
+            await call(session, "get_file_info", relative_path="2003/08/renamed.jpg")
             await call(session, "get_media_stats")
             (sb / "media-gone").rename(media)
 

@@ -9,7 +9,7 @@ The current server provides tools to:
 - read details of individual files;
 - calculate SHA-256 checksums;
 - create per-file JSON inventory records in a separate catalog directory;
-- rename files (in the dated `yyyy/MM` folders only to their normalized date-based name) and move them between existing directories of the media root;
+- rename files (in the dated `yyyy/MM` folders only to their normalized date-based name) and move them, under an unchanged name, to the same place in another month, or into a month folder when they are outside one;
 - inspect automatic in-memory index status and collection statistics (file counts and bytes per media kind and extension);
 - review proposed date-based names for files in `yyyy/MM` folders, and files whose capture date contradicts their folder.
 
@@ -106,7 +106,17 @@ One inaccessible, rejected, or disappearing path makes coverage degraded. Observ
 
 #### Rename and move
 
-Rename/move success waits for the index update: the source disappears and an eligible destination is indexed before the unchanged destination-path result is returned. Moves into marked subtrees remove the source without indexing the destination; moves out add it. Older overlapping scan results cannot reverse an acknowledged update.
+`move_media_file` takes the file's path and an existing destination folder, and moves the file to the same place in another month, or into a month folder when it is outside one. It never changes the file name; only `rename_media_file` does.
+
+| File | Allowed destination folder |
+| --- | --- |
+| `2001/02/a.jpg` | `yyyy/MM` |
+| `2001/02/Sylwester/a.jpg` | `yyyy/MM/Sylwester`; the same holds for deeper folders |
+| anywhere else, such as `import/a.jpg` or `2001/a.jpg` | `yyyy/MM` |
+
+A move is also refused when the folder does not exist (it is never created), when it already has an entry with the file's name, or when the source file name is not spelled as it is on disk, including case. A misplaced file directly in a month folder has an `expected_folder` that can be passed as the destination folder. A misplaced file in an event folder has none: take the year and month from its `capture_time` and keep the event folder, for example `2003/10/wakacje`.
+
+Rename/move success waits for the index update: the source disappears and an eligible destination is indexed before the file's new path is returned. Moves into marked subtrees remove the source without indexing the destination; moves out add it. Older overlapping scan results cannot reverse an acknowledged update.
 
 If the filesystem changes but the destination cannot be indexed, the tool raises an explicit error beginning **"Filesystem operation succeeded but indexing failed"**. The file remains at its actual destination, the index reports failure, and reconciliation retries indexing. **Do not blindly retry the filesystem operation**: inspect the destination and index status instead. The server never repeats or reverses the filesystem mutation automatically. Failed filesystem validation performs no index mutation.
 
@@ -170,7 +180,7 @@ The media kind comes from the lowercased last extension of the filename, using a
 
 Classification only affects statistics; every eligible file is still indexed. `by_extension` lists at most 50 extensions, ordered by descending file count and then by extension; any further extensions are summed in `other_extensions` with their count. Statistics are computed from in-memory totals without traversing media. Until the state has `verified_at` they cover only the records found so far.
 
-Existing filesystem tools still validate live paths, rather than trusting cached records. Explicit checksums and JSON inventory creation are unchanged, and existing catalog JSON is not synchronized after mutations. Index exclusions do not prohibit rename or move operations within marked directories.
+Existing filesystem tools still validate live paths, rather than trusting cached records. Explicit checksums and JSON inventory creation are unchanged, and existing catalog JSON is not synchronized after mutations. Index exclusions do not prohibit rename or move operations in marked directories; a move there follows the same destination rule as elsewhere.
 
 The background worker exists only during the server lifespan. Shutdown cancels further passes, rejects pending updates, and joins the worker off the event loop. Cancellation does not mark a pass complete. A blocked operating-system filesystem call must return before cooperative shutdown can finish. Operational logs go to stderr; stdout remains exclusively MCP protocol traffic.
 
@@ -272,13 +282,15 @@ Telemetry is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTEL_SDK_DIS
 
 | Span | Meaning |
 | --- | --- |
-| `tools/call <tool>` | One MCP tool call, opened by the MCP SDK (other requests, such as `tools/list`, get one too). Tools that work on files add `media.path`, or `media.source_path` and `media.destination_path`, as the client sent them. |
+| `tools/call <tool>` | One MCP tool call, opened by the MCP SDK (other requests, such as `tools/list`, get one too). Tools that work on files add `media.path`, or `media.source_path` with `media.destination_path` for a rename and `media.destination_folder` for a move, as the client sent them. |
 | `index.acknowledge_mutation` | The part of a rename or move spent waiting for the index to record it. |
 | `index.full_pass`, `index.light_pass` | One index pass, with its outcome (`completed`, `incomplete`, `failed` or `cancelled`) and counts of files, directories and errors. |
 | `rename_candidates.compute` | One computation of the rename proposals, with its outcome (`ready`, `unavailable`, or `abandoned` because the index changed or the server is stopping). |
 | `exiftool.read_tags` | One exiftool batch, with the numbers of files requested and read. |
 
 In Claude Code, `/telemetry <view>` opens a prepared view in the browser, for example `/telemetry tools`, `/telemetry errors` or `/telemetry index`; asking to see what the server is doing works as well. The views are defined in `../.agents/skills/telemetry/`.
+
+Log messages written during a span carry its trace ID, so the dashboard can show the logs of a trace. The server logs the end of every tool call (as a warning with the reason when it fails), of every full index pass and of every successful computation of the rename proposals. A light pass is logged only when it listed files or met errors, because most find nothing.
 
 A span is exported when it ends, so the first full pass of a large library appears only once it has finished.
 

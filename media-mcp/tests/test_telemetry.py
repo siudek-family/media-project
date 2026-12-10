@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import socket
 import time
 from collections.abc import Iterator
@@ -8,6 +9,8 @@ from pathlib import Path
 import pytest
 from mcp.client import Client
 from opentelemetry import metrics, trace
+from opentelemetry.sdk.logs import LoggerProvider, ReadableLogRecord
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
@@ -48,6 +51,25 @@ def spans(recorders: tuple[InMemorySpanExporter, InMemoryMetricReader]) -> Itera
     recorders[0].clear()
     yield recorders[0]
     recorders[0].clear()
+
+
+@pytest.fixture
+def logs() -> Iterator[InMemoryLogRecordExporter]:
+    """Records as the server's own log handler exports them, from INFO up."""
+    exporter = InMemoryLogRecordExporter()
+    provider = LoggerProvider(shutdown_on_exit=False)
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    handler, target = telemetry._OtlpLogHandler(provider), logging.getLogger("media_server")
+    level = target.level
+    target.addHandler(handler)
+    target.setLevel(logging.INFO)
+    yield exporter
+    target.setLevel(level)
+    target.removeHandler(handler)
+
+
+def logged(logs: InMemoryLogRecordExporter, start: str) -> list[ReadableLogRecord]:
+    return [record for record in logs.get_finished_logs() if str(record.log_record.body).startswith(start)]
 
 
 @pytest.fixture
@@ -129,6 +151,20 @@ def test_exporter_log_records_are_not_exported(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.anyio
+async def test_move_span_names_the_file_and_the_folder(spans: InMemorySpanExporter, service: MediaFileService, tmp_path: Path) -> None:
+    (tmp_path / "media" / "2001/02").mkdir(parents=True)
+    async with Client(server.mcp) as client:
+        arguments = {"source_path": "photo.jpg", "destination_folder": "2001/02"}
+        assert not (await client.call_tool("move_media_file", arguments)).is_error
+
+    [move] = [span for span in named(spans, "tools/call move_media_file") if span.kind is trace.SpanKind.SERVER]
+    assert {key: value for key, value in move.attributes.items() if key.startswith("media.")} == {
+        "media.source_path": "photo.jpg",
+        "media.destination_folder": "2001/02",
+    }
+
+
+@pytest.mark.anyio
 async def test_tool_calls_are_traced_and_timed(
     recorders: tuple[InMemorySpanExporter, InMemoryMetricReader], spans: InMemorySpanExporter, service: MediaFileService
 ) -> None:
@@ -155,6 +191,36 @@ async def test_tool_calls_are_traced_and_timed(
     assert [point.value for point in points["media.index.size"]] == [5]
     attributes = json.dumps([dict(point.attributes) for group in points.values() for point in group])
     assert ".jpg" not in attributes
+
+
+@pytest.mark.anyio
+async def test_tool_call_logs_belong_to_its_trace(
+    spans: InMemorySpanExporter, logs: InMemoryLogRecordExporter, service: MediaFileService
+) -> None:
+    async with Client(server.mcp) as client:
+        await client.call_tool("get_file_info", {"relative_path": "photo.jpg"})
+        await client.call_tool("get_file_info", {"relative_path": "missing.jpg"})
+
+    found, missing = [span for span in named(spans, "tools/call get_file_info") if span.kind is trace.SpanKind.SERVER]
+    completed, failed = logged(logs, "Tool get_file_info")
+    assert (completed.log_record.severity_text, completed.log_record.span_id) == ("INFO", found.context.span_id)
+    assert completed.log_record.trace_id == found.context.trace_id
+    assert (failed.log_record.severity_text, failed.log_record.span_id) == ("WARN", missing.context.span_id)
+
+
+def test_index_pass_logs_skip_light_passes_without_changes(
+    spans: InMemorySpanExporter, logs: InMemoryLogRecordExporter, service: MediaFileService, tmp_path: Path
+) -> None:
+    coordinator = MediaFilesystemCoordinator(service, MediaIndexConfiguration())
+    coordinator._scan()
+    coordinator._light()
+    assert len(logged(logs, "Index full pass completed")) == 1 and not logged(logs, "Index light pass")
+
+    (tmp_path / "media" / "new.jpg").write_bytes(b"1")
+    os.utime(tmp_path / "media", ns=(1, 1))  # A directory time the index has not seen, whatever the clock's resolution.
+    coordinator._light()
+    [record] = logged(logs, "Index light pass completed")
+    assert record.log_record.span_id == named(spans, "index.light_pass")[-1].context.span_id
 
 
 def test_index_passes_are_traced(spans: InMemorySpanExporter, service: MediaFileService, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -186,7 +252,9 @@ def test_failed_exiftool_read_is_traced(spans: InMemorySpanExporter, tmp_path: P
 
 
 @requires_exiftool
-def test_candidate_computation_contains_its_exiftool_reads(spans: InMemorySpanExporter, service: MediaFileService, tmp_path: Path) -> None:
+def test_candidate_computation_contains_its_exiftool_reads(
+    spans: InMemorySpanExporter, logs: InMemoryLogRecordExporter, service: MediaFileService, tmp_path: Path
+) -> None:
     folder = tmp_path / "media" / "2020" / "05"
     folder.mkdir(parents=True)
     write_png(folder / "picture.png", EXIF_DateTimeOriginal="2020:05:01 12:00:00")
@@ -206,4 +274,6 @@ def test_candidate_computation_contains_its_exiftool_reads(spans: InMemorySpanEx
     [computed] = named(spans, "rename_candidates.compute")
     [read] = named(spans, "exiftool.read_tags")
     assert computed.attributes["media.rename_candidates.outcome"] == "ready"
+    [record] = logged(logs, "Rename candidates computed for 2 files")
+    assert record.log_record.span_id == computed.context.span_id
     assert read.parent.span_id == computed.context.span_id and read.attributes["media.exiftool.files_read"] == 1
