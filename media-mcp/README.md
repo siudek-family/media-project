@@ -175,7 +175,7 @@ The background worker exists only during the server lifespan. Shutdown cancels f
 
 ### Rename candidates
 
-The server proposes normalized names of the form `yyyyMMdd-HHmmss.<normalized stem>.<extension>` (or `yyyyMMdd-HHmmss.<extension>` when the stem only repeats that date) but never renames anything itself. Apply a proposal or a format fix with `rename_media_file`, which accepts nothing else in the dated folders (see [Naming rules for rename_media_file](#naming-rules-for-rename_media_file)).
+The server proposes normalized names of the form `yyyyMMdd-HHmmss.<normalized stem>.<extension>` (or `yyyyMMdd-HHmmss.<extension>` when the stem only repeats that day or that day and time) but never renames anything itself. Apply a proposal or a format fix with `rename_media_file`, which accepts nothing else in the dated folders (see [Naming rules for rename_media_file](#naming-rules-for-rename_media_file)).
 
 The **dated library** has two zones: files directly in a root-level month folder `yyyy/MM` (a four-digit year and a `01`–`12` month), and files directly in an **event folder** one level below it, such as `2003/08/wakacje/`. A file in `yyyy/MM` must have a capture date in that month. A file in an event folder may also be from the following month, so a holiday from 28 August to 3 September fits in `2003/08/wakacje`, and `2006/12/sylwester` accepts January 2007. Files directly in a year folder (`2003/a.jpg`) or nested deeper than an event folder are reserved: they have no naming rule yet. All other paths have no naming rule.
 
@@ -195,11 +195,27 @@ The **normalized name** is the date in 24-hour form, a dot, the normalized stem 
 3. Leading and trailing whitespace is removed.
 4. Every run of whitespace, including no-break spaces, becomes a single `_`.
 
-So `2006/10/Obraz 002 .JPG` captured at 2006-10-19 08:22:40 becomes `20061019-082240.Obraz_002.jpg`. A stem that is exactly the same date and time written as `yyyyMMdd_HHmmss`, as phones name their files, is left out when the name has an extension: `20261202_230315.JPG` captured at 2026-12-02 23:03:15 becomes `20261202-230315.jpg`, not `20261202-230315.20261202_230315.jpg`. If the capture date differs even by a second, the stem stays, so the difference remains visible. Other date formats in a name (such as `IMG_20200512_143015.jpg` or `20200512_143015_001.jpg`) are kept unchanged after the prefix. If the name is already taken by another file in the folder (compared case-insensitively) or proposed for another file there, the lowest free suffix is used: `20200512-143015-1.IMG_1234.jpg`. A file whose stem is empty after normalization gets no name.
+So `2006/10/Obraz 002 .JPG` captured at 2006-10-19 08:22:40 becomes `20061019-082240.Obraz_002.jpg`.
+
+A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators. For files captured at 2006-10-20 20:11:54:
+
+| Stem starts with | Original name | Normalized name |
+| --- | --- | --- |
+| The same day | `20061020_DSCN1111.MOV` | `20061020-201154.DSCN1111.mov` |
+| The same day and full time (`HHmmss`) | `20061020_201154_001.jpg` | `20061020-201154.001.jpg` |
+| The same day and a shorter number, which may be a counter | `20061020_2011.jpg`, `20061020_0012.jpg` | `20061020-201154.2011.jpg`, `20061020-201154.0012.jpg` |
+| Nothing but the date | `20061020.jpg`, `20061020_201154.jpg`, `20061020 201154.jpg` | `20061020-201154.jpg` |
+| The same day, a space and anything but the full time alone | `20061020 Wakacje.jpg` | `20061020-201154.20061020_Wakacje.jpg` |
+| The same day and six digits that are not the capture time | `20061020_201155_001.jpg` | `20061020-201154.20061020_201155_001.jpg` |
+| A range of days | `20061020-20061022_Wycieczka.jpg` | `20061020-201154.20061020-20061022_Wycieczka.jpg` |
+
+A stem that starts with another day is kept whole too, so a difference from the capture date remains visible. Dates elsewhere in a name (such as `IMG_20261202_230315.jpg`) are kept unchanged. A name without an extension that holds nothing but the date keeps its stem. Once a file is renamed, a former space is an `_` like any other, so `20061020-201154.20061020_Wakacje.jpg` is then listed as a format fix to `20061020-201154.Wakacje.jpg`.
+
+If the name is already taken by another file in the folder (compared case-insensitively) or proposed for another file there, the lowest free suffix is used: `20200512-143015-1.IMG_1234.jpg`. A file whose stem is empty after normalization gets no name.
 
 A candidate whose capture month is not allowed in its folder gets no name. It is listed as **misplaced**: in a month folder together with the folder that matches its capture date, in an event folder together with the two allowed months. A file that already has a date prefix whose month is not allowed is listed as misplaced too, with `filename` as its date source; its metadata is not read.
 
-A file that already has a date prefix followed by a stem and an extension, whose prefix month is allowed, but whose name differs from its normalized name (spaces, an upper-case extension, mis-decoded letters, a `-N` suffix that is no longer needed, or a stem that repeats the prefix date, such as `20261202-230315.20261202_230315.jpg`) is listed as a **format fix**. Its normalized name keeps the date from the prefix. No two format fixes or proposals in a folder get the same name. Format fixes come from paths alone, so they are counted in full and returned even when exiftool is unavailable.
+A file that already has a date prefix followed by a stem and an extension, whose prefix month is allowed, but whose name differs from its normalized name (spaces, an upper-case extension, mis-decoded letters, a `-N` suffix that is no longer needed, or a stem that starts by repeating the prefix date, such as `20061020-201154.20061020_DSCN1111.mov`) is listed as a **format fix**. Its normalized name keeps the date from the prefix. No two format fixes or proposals in a folder get the same name. Format fixes come from paths alone, so they are counted in full and returned even when exiftool is unavailable.
 
 Files are examined in relative-path order, and each list holds the first 20 matching files. A list is marked truncated when a 21st file matches. Only format fixes report a total; for the other two lists reading stops once both are truncated, so the remaining candidates are not read. During the first computation, format fixes are returned at once and the other lists as they are found, with `state` `computing`. A list never contains a file the index no longer holds: a file renamed or moved since the lists were computed is left out at once. When the index changes during a computation, that computation is abandoned and a new one starts from the current index once the changes settle; capture dates already read are reused, so during a long first computation the next files appear a few seconds after the listed ones are renamed. Lists are computed on a separate thread, never during directory traversal. The first computation runs after the first successful pass in this process; after that, the lists are recomputed about 2 s after each full pass or index change settles (at most 10 s during a continuous burst). One persistent `exiftool -stay_open` process reads files in batches, and results are cached in memory by path, size and modification time, so unchanged files are not read again. Before each read, the path is checked like `get_file_info` (confinement, regular file, no links), and names containing line breaks are skipped.
 

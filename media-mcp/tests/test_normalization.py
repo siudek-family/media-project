@@ -603,9 +603,16 @@ def test_stem_date_differs_from_the_capture_date() -> None:
     assert normalized_name("20261202_230315.jpg", later, set()) == "20261202-230316.20261202_230315.jpg"
 
 
-@pytest.mark.parametrize("name", ["20261202_230315_001.jpg", "IMG_20261202_230315.jpg"])
-def test_stem_with_more_than_the_date_is_kept(name: str) -> None:
-    assert normalized_name(name, PHONE_MOMENT, set()) == f"20261202-230315.{name}"
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("20261202_230315_001.jpg", "20261202-230315.001.jpg"), ("IMG_20261202_230315.jpg", "20261202-230315.IMG_20261202_230315.jpg")],
+)
+def test_stem_with_more_than_the_date(name: str, expected: str) -> None:
+    assert normalized_name(name, PHONE_MOMENT, set()) == expected
+
+
+def test_stem_that_repeats_only_the_day_is_left_out() -> None:
+    assert normalized_name("20261202.jpg", PHONE_MOMENT, set()) == "20261202-230315.jpg"
 
 
 def test_name_without_an_extension_keeps_its_stem() -> None:
@@ -642,3 +649,94 @@ def test_name_rule_for_a_short_name() -> None:
     assert rule.accepts("20261202-230315.jpg") and rule.accepts("20261202-230315-1.jpg")
     assert not rule.accepts("20261202-230315-2.jpg")  # taken
     assert not rule.accepts("20261202-230315.20261202_230315.jpg") and not rule.accepts("20261202-230315.JPG")
+
+
+# A leading date in the stem that matches the name date is left out
+
+CAMERA_MOMENT = datetime(2006, 10, 20, 20, 11, 54)
+
+LEADING_DATE_NAMES = [
+    # The day, with any separators after it
+    ("20061020_DSCN1111.MOV", CAMERA_MOMENT, "20061020-201154.DSCN1111.mov"),
+    ("20061020-DSCN1111.jpg", CAMERA_MOMENT, "20061020-201154.DSCN1111.jpg"),
+    ("20061020_20061020_DSCN1111.jpg", CAMERA_MOMENT, "20061020-201154.DSCN1111.jpg"),
+    ("20061020_DSCN1111.MOV", datetime(2006, 10, 21, 0, 30), "20061021-003000.20061020_DSCN1111.mov"),
+    ("200610201234.jpg", CAMERA_MOMENT, "20061020-201154.200610201234.jpg"),
+    ("20061020DSCN1111.jpg", CAMERA_MOMENT, "20061020-201154.20061020DSCN1111.jpg"),
+    ("20061020.DSCN1111.jpg", CAMERA_MOMENT, "20061020-201154.20061020.DSCN1111.jpg"),
+    # A time after the day
+    ("20061020_2011_DSCN1111.jpg", CAMERA_MOMENT, "20061020-201154.2011_DSCN1111.jpg"),
+    ("20061020_20_DSCN1111.jpg", CAMERA_MOMENT, "20061020-201154.20_DSCN1111.jpg"),
+    ("20061020_20.jpg", CAMERA_MOMENT, "20061020-201154.20.jpg"),
+    ("20061020_20-22_Wycieczka.jpg", CAMERA_MOMENT, "20061020-201154.20-22_Wycieczka.jpg"),
+    ("20061020_201154_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
+    ("20061020_201155_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201155_001.jpg"),
+    ("20061020_201154(0).jpg", CAMERA_MOMENT, "20061020-201154.20061020_201154(0).jpg"),
+    ("20061020_201155.1.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201155.1.jpg"),
+    ("20061020_0012.jpg", CAMERA_MOMENT, "20061020-201154.0012.jpg"),
+    ("20061020_201.jpg", CAMERA_MOMENT, "20061020-201154.201.jpg"),
+    # A range of days
+    ("20061020-21_Wycieczka.jpg", datetime(2006, 10, 20, 21, 15), "20061020-211500.20061020-21_Wycieczka.jpg"),
+    ("20061020-20061022_Wycieczka.jpg", CAMERA_MOMENT, "20061020-201154.20061020-20061022_Wycieczka.jpg"),
+    ("20061020_-_20061022_Wycieczka.jpg", CAMERA_MOMENT, "20061020-201154.20061020_-_20061022_Wycieczka.jpg"),
+    ("20061020-201154_DSCN1111.jpg", CAMERA_MOMENT, "20061020-201154.DSCN1111.jpg"),
+    ("20061020-20061020_DSCN1111.jpg", CAMERA_MOMENT, "20061020-201154.DSCN1111.jpg"),
+    # Nothing but the date, or a number after it
+    ("20061020.jpg", CAMERA_MOMENT, "20061020-201154.jpg"),
+    ("20061020 201154.jpg", CAMERA_MOMENT, "20061020-201154.jpg"),
+    ("20061020_2011.jpg", CAMERA_MOMENT, "20061020-201154.2011.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), LEADING_DATE_NAMES)
+def test_leading_date_that_matches_is_left_out(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), LEADING_DATE_NAMES)
+def test_name_with_a_leading_date_left_out_is_stable(name: str, moment: datetime, expected: str) -> None:
+    proposed = normalized_name(name, moment, set())
+    assert find_format_fixes([f"2006/10/{proposed}"]) == CandidateLists()
+
+
+@pytest.mark.parametrize(
+    ("name", "expected", "format_fix"),
+    [
+        ("20061020 Wakacje.jpg", "20061020-201154.20061020_Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
+        ("20061020 - Wakacje.jpg", "20061020-201154.20061020_-_Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
+        ("20061020_ Wakacje.jpg", "20061020-201154.20061020__Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
+        ("20061020_201154 001.jpg", "20061020-201154.20061020_201154_001.jpg", "20061020-201154.001.jpg"),
+        ("20061020_201154_ foo.jpg", "20061020-201154.20061020_201154__foo.jpg", "20061020-201154.foo.jpg"),
+        ("20061020_201154_ - foo.jpg", "20061020-201154.20061020_201154__-_foo.jpg", "20061020-201154.foo.jpg"),
+        ("20061020_201155 001.jpg", "20061020-201154.20061020_201155_001.jpg", None),
+        ("20061020 201155.jpg", "20061020-201154.20061020_201155.jpg", None),
+        ("20061020 - 21 Wycieczka.jpg", "20061020-201154.20061020_-_21_Wycieczka.jpg", None),
+    ],
+)
+def test_space_does_not_end_a_leading_date(name: str, expected: str, format_fix: str | None) -> None:
+    assert normalized_name(name, CAMERA_MOMENT, set()) == expected
+    # The written `_` is a separator like any other, so the prefixed name may lose its day in a format fix.
+    fixes = [fix.proposed_name for fix in find_format_fixes([f"2006/10/{expected}"]).format_fixes]
+    assert fixes == ([] if format_fix is None else [format_fix])
+
+
+def test_name_without_a_leading_day_is_proposed() -> None:
+    path = "2006/10/20061020_DSCN1111.MOV"
+    lists = build_lists([path], _lookup({path: CAMERA_MOMENT}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20061020-201154.DSCN1111.mov"]
+
+
+def test_name_renamed_with_a_repeated_day_is_a_format_fix() -> None:
+    path = "2006/10/20061020-201154.20061020_DSCN1111.mov"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20061020-201154.DSCN1111.mov")]
+    rule = required_name(path, lambda: None, lambda: {"20061020-201154.20061020_DSCN1111.mov"})
+    assert rule is not None and rule.accepts("20061020-201154.DSCN1111.mov")
+
+
+def test_name_rule_for_a_name_with_a_leading_day() -> None:
+    rule = required_name(
+        "2006/10/20061020_DSCN1111.MOV", lambda: CaptureDate(CAMERA_MOMENT, "QuickTime:CreateDate"), lambda: {"20061020_DSCN1111.MOV"}
+    )
+    assert rule is not None and rule.expected == "20061020-201154.DSCN1111.mov"
+    assert rule.accepts("20061020-201154.DSCN1111.mov") and rule.accepts("20061020-201154-1.DSCN1111.mov")
+    assert not rule.accepts("20061020-201154.20061020_DSCN1111.mov")

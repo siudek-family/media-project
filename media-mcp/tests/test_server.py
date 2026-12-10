@@ -531,6 +531,17 @@ async def test_stem_that_repeats_the_capture_date_is_left_out(index_service: Med
 
 
 @pytest.mark.anyio
+async def test_leading_day_that_matches_is_left_out(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    from datetime import datetime
+
+    _files(tmp_path, "2006/10/20061020_DSCN1111.MOV")
+    async with server.index_lifespan(server.mcp):
+        capture_dates({"2006/10/20061020_DSCN1111.MOV": datetime(2006, 10, 20, 20, 11, 54)})
+        destination = "2006/10/20061020-201154.DSCN1111.mov"
+        assert await _rename("2006/10/20061020_DSCN1111.MOV", destination) == destination
+
+
+@pytest.mark.anyio
 async def test_rename_collision_uses_live_folder_names(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
     from datetime import datetime
 
