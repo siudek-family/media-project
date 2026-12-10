@@ -1,6 +1,6 @@
 """Light passes on a real tree: directory times decide what is listed, and listings and subtree walks update the index.
 
-Most tests drive the reconciler's passes synchronously on the test thread, so they need no waiting. Directory times are set
+Most tests drive the coordinator's passes synchronously on the test thread, so they need no waiting. Directory times are set
 with os.utime after each change, so a change is seen even on filesystems whose clock is coarser than the test.
 """
 
@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 from media_server.filesystem import MediaFileService
+from media_server.media_filesystem_coordinator import FullCycle, LightPass, MediaFilesystemCoordinator, MutationCommand, RequestedPass
 from media_server.media_index import MediaIndexConfiguration, MediaIndexDiagnostic
-from media_server.media_index_reconciler import FullCycle, LightPass, MediaIndexReconciler, MutationCommand, RequestedPass
 from media_server.media_root import MediaRoot
 
 _times = itertools.count(1_000_000_000_000_000_000, 1_000_000_000)
@@ -40,31 +40,31 @@ def root(tmp_path: Path) -> Path:
     return media
 
 
-def make(tmp_path: Path, root: Path, full: float = 3600, light: float = 3600) -> MediaIndexReconciler:
+def make(tmp_path: Path, root: Path, full: float = 3600, light: float = 3600) -> MediaFilesystemCoordinator:
     catalog = tmp_path / "catalog"
     catalog.mkdir(exist_ok=True)
     service = MediaFileService(MediaRoot(root), catalog)
-    return MediaIndexReconciler(service, MediaIndexConfiguration(full, light), batch_size=2)
+    return MediaFilesystemCoordinator(service, MediaIndexConfiguration(full, light), batch_size=2)
 
 
 @pytest.fixture
-def scanned(tmp_path: Path, root: Path) -> MediaIndexReconciler:
-    """A reconciler whose first full pass ran on the test thread; its worker thread is not started."""
+def scanned(tmp_path: Path, root: Path) -> MediaFilesystemCoordinator:
+    """A coordinator whose first full pass ran on the test thread; its worker thread is not started."""
     coordinator = make(tmp_path, root)
     coordinator._scan()
     assert coordinator.view.status()["state"]["name"] == "ready"
     return coordinator
 
 
-def paths(coordinator: MediaIndexReconciler) -> list[str]:
+def paths(coordinator: MediaFilesystemCoordinator) -> list[str]:
     return coordinator.view.paths()
 
 
-def directories(coordinator: MediaIndexReconciler) -> list[str]:
+def directories(coordinator: MediaFilesystemCoordinator) -> list[str]:
     return coordinator.view.directory_paths()
 
 
-def listed(coordinator: MediaIndexReconciler, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def listed(coordinator: MediaFilesystemCoordinator, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record the directories the next light passes list."""
     calls: list[str] = []
     original = coordinator.service.list_directory
@@ -77,11 +77,11 @@ def listed(coordinator: MediaIndexReconciler, monkeypatch: pytest.MonkeyPatch) -
     return calls
 
 
-def test_full_pass_knows_every_directory(scanned: MediaIndexReconciler) -> None:
+def test_full_pass_knows_every_directory(scanned: MediaFilesystemCoordinator) -> None:
     assert directories(scanned) == ["", "a", "a/b", "c"]
 
 
-def test_unchanged_tree_lists_nothing(scanned: MediaIndexReconciler, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unchanged_tree_lists_nothing(scanned: MediaFilesystemCoordinator, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = listed(scanned, monkeypatch)
     before = scanned.view.status()
     scanned._light()
@@ -93,7 +93,7 @@ def test_unchanged_tree_lists_nothing(scanned: MediaIndexReconciler, monkeypatch
     assert after["state"]["lists_checked_at"].endswith("+00:00")
 
 
-def test_added_and_deleted_files(scanned: MediaIndexReconciler, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_added_and_deleted_files(scanned: MediaFilesystemCoordinator, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = listed(scanned, monkeypatch)
     write(root / "a" / "new.jpg")
     (root / "c" / "three.jpg").unlink()
@@ -103,7 +103,7 @@ def test_added_and_deleted_files(scanned: MediaIndexReconciler, root: Path, monk
     assert paths(scanned) == ["a/b/deep.jpg", "a/new.jpg", "a/one.jpg", "a/two.jpg", "top.jpg"]
 
 
-def test_renamed_and_moved_files(scanned: MediaIndexReconciler, root: Path) -> None:
+def test_renamed_and_moved_files(scanned: MediaFilesystemCoordinator, root: Path) -> None:
     (root / "a" / "one.jpg").rename(root / "a" / "renamed.jpg")
     (root / "a" / "two.jpg").rename(root / "c" / "two.jpg")
     touch(root / "a", root / "c")
@@ -111,7 +111,7 @@ def test_renamed_and_moved_files(scanned: MediaIndexReconciler, root: Path) -> N
     assert paths(scanned) == ["a/b/deep.jpg", "a/renamed.jpg", "c/three.jpg", "c/two.jpg", "top.jpg"]
 
 
-def test_new_directory_with_files_is_walked(scanned: MediaIndexReconciler, root: Path) -> None:
+def test_new_directory_with_files_is_walked(scanned: MediaFilesystemCoordinator, root: Path) -> None:
     write(root / "c" / "new" / "inner" / "x.jpg")
     write(root / "c" / "new" / "y.jpg")
     touch(root / "c")
@@ -120,7 +120,7 @@ def test_new_directory_with_files_is_walked(scanned: MediaIndexReconciler, root:
     assert directories(scanned) == ["", "a", "a/b", "c", "c/new", "c/new/inner"]
 
 
-def test_deleted_directory_is_forgotten_with_its_subtree(scanned: MediaIndexReconciler, root: Path) -> None:
+def test_deleted_directory_is_forgotten_with_its_subtree(scanned: MediaFilesystemCoordinator, root: Path) -> None:
     for name in ("a/b/deep.jpg", "a/one.jpg", "a/two.jpg"):
         (root / name).unlink()
     (root / "a" / "b").rmdir()
@@ -131,7 +131,7 @@ def test_deleted_directory_is_forgotten_with_its_subtree(scanned: MediaIndexReco
     assert directories(scanned) == ["", "c"]
 
 
-def test_renamed_directory_moves_its_subtree(scanned: MediaIndexReconciler, root: Path) -> None:
+def test_renamed_directory_moves_its_subtree(scanned: MediaFilesystemCoordinator, root: Path) -> None:
     (root / "a").rename(root / "z")
     touch(root)
     scanned._light()
@@ -139,7 +139,7 @@ def test_renamed_directory_moves_its_subtree(scanned: MediaIndexReconciler, root
     assert directories(scanned) == ["", "c", "z", "z/b"]
 
 
-def test_added_and_removed_marker(scanned: MediaIndexReconciler, root: Path) -> None:
+def test_added_and_removed_marker(scanned: MediaFilesystemCoordinator, root: Path) -> None:
     write(root / "a" / "no_media.json", b"{}")
     touch(root / "a")
     scanned._light()
@@ -152,7 +152,7 @@ def test_added_and_removed_marker(scanned: MediaIndexReconciler, root: Path) -> 
     assert directories(scanned) == ["", "a", "a/b", "c"]
 
 
-def test_in_place_modification_waits_for_the_next_full_pass(scanned: MediaIndexReconciler, root: Path) -> None:
+def test_in_place_modification_waits_for_the_next_full_pass(scanned: MediaFilesystemCoordinator, root: Path) -> None:
     (root / "top.jpg").write_bytes(b"longer content")
     scanned._light()
     record = scanned.view.record("top.jpg")
@@ -162,7 +162,9 @@ def test_in_place_modification_waits_for_the_next_full_pass(scanned: MediaIndexR
     assert record is not None and record.size_bytes == len(b"longer content")
 
 
-def test_mcp_rename_during_a_light_pass_is_not_undone(scanned: MediaIndexReconciler, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mcp_rename_during_a_light_pass_is_not_undone(
+    scanned: MediaFilesystemCoordinator, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     original = scanned.service.list_directory
 
     def stale(relative: str):
@@ -182,7 +184,7 @@ def test_mcp_rename_during_a_light_pass_is_not_undone(scanned: MediaIndexReconci
 
 
 def test_unobservable_directory_is_reported_and_requests_a_full_pass(
-    scanned: MediaIndexReconciler, monkeypatch: pytest.MonkeyPatch
+    scanned: MediaFilesystemCoordinator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     failure = MediaIndexDiagnostic("a", "unobservable", "Simulated.")
     original = scanned.service.observe_directory
@@ -214,7 +216,7 @@ def test_light_passes_wait_for_the_first_full_pass(tmp_path: Path, root: Path) -
     assert coordinator._due() == LightPass()
 
 
-def test_requested_full_passes_come_before_light_passes(scanned: MediaIndexReconciler) -> None:
+def test_requested_full_passes_come_before_light_passes(scanned: MediaFilesystemCoordinator) -> None:
     scanned._next_full = time.monotonic() + 3600
     scanned._next_light = 0
     scanned.request_reconciliation()
@@ -238,7 +240,7 @@ def test_light_pass_is_measured_from_the_end_of_the_previous_one(tmp_path: Path,
 
 @pytest.mark.parametrize("state", ["error", "scanning"])
 def test_light_pass_is_skipped_unless_ready_or_degraded(
-    tmp_path: Path, root: Path, scanned: MediaIndexReconciler, monkeypatch: pytest.MonkeyPatch, state: str
+    tmp_path: Path, root: Path, scanned: MediaFilesystemCoordinator, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     coordinator = scanned
     if state == "error":

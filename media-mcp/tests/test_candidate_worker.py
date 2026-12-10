@@ -8,7 +8,7 @@ import pytest
 
 from media_server.exiftool import ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
-from media_server.knowledge import FilesObserved, KnowledgeBase, PassCompleted, PathsObservedAbsent
+from media_server.knowledge import KnowledgeBase, commands
 from media_server.media_index import FileMetadata
 from media_server.media_root import MediaRoot
 from media_server.normalization import candidate
@@ -63,11 +63,11 @@ def setup(tmp_path: Path):
 
 def _add(root: Path, view: KnowledgeBase, relative: str) -> None:
     (root / relative).write_bytes(b"x")
-    view.handle(FilesObserved((FileMetadata(Path(relative).name, relative, 1, "t"),), 0))
+    view.handle(commands.ReportFilesObserved((FileMetadata(Path(relative).name, relative, 1, "t"),), 0))
 
 
 def _verify(view: KnowledgeBase) -> None:
-    view.handle(PassCompleted(0, "2026-12-06T00:00:00+00:00"))
+    view.handle(commands.ReportPassCompleted(0, "2026-12-06T00:00:00+00:00"))
 
 
 def test_lists_wait_for_first_verified_pass_then_appear(setup) -> None:
@@ -112,7 +112,7 @@ def test_published_change_triggers_recompute_and_reads_only_new_files(setup) -> 
     _until(lambda: worker.candidates()["current"])
     assert [item["relative_path"] for item in worker.candidates()["rename_candidates"]] == ["2020/05/a.jpg", "2020/05/b.jpg"]
     assert reader.reads == ["a.jpg", "b.jpg"]
-    view.handle(PathsObservedAbsent(("2020/05/a.jpg",), 0))
+    view.handle(commands.ReportPathsObservedAbsent(("2020/05/a.jpg",), 0))
     _until(lambda: worker.candidates()["current"])
     assert [item["relative_path"] for item in worker.candidates()["rename_candidates"]] == ["2020/05/b.jpg"]
 
@@ -171,8 +171,8 @@ def _rename(root: Path, view: KnowledgeBase, relative: str, name: str) -> str:
     """Rename a file on disk and in the knowledge base, as the rename tool does; returns the new relative path."""
     destination = str(Path(relative).with_name(name))
     (root / relative).rename(root / destination)
-    view.handle(PathsObservedAbsent((relative,), 0))
-    view.handle(FilesObserved((FileMetadata(name, destination, 1, "t"),), 0))
+    view.handle(commands.ReportPathsObservedAbsent((relative,), 0))
+    view.handle(commands.ReportFilesObserved((FileMetadata(name, destination, 1, "t"),), 0))
     return destination
 
 
@@ -207,7 +207,7 @@ def test_complete_entry_of_a_removed_file_is_not_returned(setup) -> None:
     reader.gate = threading.Event()
     reader.dates["d.jpg"] = "2020:05:03 08:00:00"
     _add(root, view, "2020/05/d.jpg")
-    view.handle(PathsObservedAbsent(("2020/05/a.jpg", "2020/05/c.jpg", "2020/05/20200501-080000.x y.jpg"), 0))
+    view.handle(commands.ReportPathsObservedAbsent(("2020/05/a.jpg", "2020/05/c.jpg", "2020/05/20200501-080000.x y.jpg"), 0))
     response = worker.candidates()
     assert _listed(worker) == ["2020/05/b.jpg"] and response["misplaced"] == [] and response["format_fixes"] == []
     assert response["format_fixes_total"] == 1 and not response["current"]

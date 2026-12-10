@@ -5,15 +5,14 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 
-from media_server.knowledge.events import KnowledgeEvent, notifies_listeners
-from media_server.knowledge.messages import KnowledgeMessage
+from media_server.knowledge import commands, events
 from media_server.knowledge.root import DirectoryKnowledge, RootKnowledge, prefix_bounds
 from media_server.knowledge.states import RootState
 from media_server.media_index import FileMetadata, summarize_extensions
 
 
 class KnowledgeBase:
-    """The knowledge of the media root. Changed only by the reconciler thread through `handle`; queried from any thread."""
+    """The knowledge of the media root. Changed only by the coordinator thread through `handle`; queried from any thread."""
 
     def __init__(self) -> None:
         self._root = RootKnowledge()
@@ -24,13 +23,13 @@ class KnowledgeBase:
         """Call listener(), outside the lock, after the root's records change or a full pass ends."""
         self._listeners.append(listener)
 
-    def handle(self, message: KnowledgeMessage) -> list[KnowledgeEvent]:
+    def handle(self, command: commands.KnowledgeCommand) -> list[events.KnowledgeEvent]:
         with self._lock:
-            events = self._root.handle(message)
-        if any(notifies_listeners(event) for event in events):
+            outcomes = self._root.handle(command)
+        if any(events.notifies_listeners(event) for event in outcomes):
             for listener in self._listeners:
                 listener()
-        return events
+        return outcomes
 
     def paths(self, prefix: str = "") -> list[str]:
         """Snapshot of known relative file paths, optionally only those below a directory prefix."""

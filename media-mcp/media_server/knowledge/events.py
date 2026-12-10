@@ -1,4 +1,4 @@
-"""Knowledge events: what a message caused, applied to a root's knowledge and heard by listeners."""
+"""Knowledge events: what a command caused, applied to a root's knowledge and heard by listeners."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class DirectoriesForgotten:
 
 @dataclass(frozen=True)
 class UnknownDirectoriesFound:
-    """Subdirectories a light pass listing found that the root does not know yet; the reconciler walks them."""
+    """Subdirectories a light pass listing found that the root does not know yet; the coordinator walks them."""
 
     paths: tuple[str, ...]
 

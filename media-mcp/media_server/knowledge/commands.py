@@ -1,4 +1,4 @@
-"""Messages a root's knowledge receives: facts observed by the reconciler and commands."""
+"""Commands a root's knowledge receives, including reports of filesystem observations."""
 
 from __future__ import annotations
 
@@ -7,26 +7,26 @@ from dataclasses import dataclass
 from media_server.media_index import DirectoryListing, DirectoryMetadata, ExcludedDirectory, FileMetadata, MediaIndexDiagnostic
 
 
-# Facts reported by the reconciler; `as_of` is the token answered when the pass that produced them opened.
+# Reports carry `as_of` where the pass's opening token is available and relevant to the command.
 @dataclass(frozen=True)
-class PassStarted:
+class ReportPassStarted:
     """A full pass begins."""
 
 
 @dataclass(frozen=True)
-class FilesObserved:
+class ReportFilesObserved:
     records: tuple[FileMetadata, ...]
     as_of: int
 
 
 @dataclass(frozen=True)
-class DirectoriesObserved:
+class ReportDirectoriesObserved:
     directories: tuple[DirectoryMetadata, ...]
     as_of: int
 
 
 @dataclass(frozen=True)
-class PathsObservedAbsent:
+class ReportPathsObservedAbsent:
     """Known files a complete full pass did not see."""
 
     paths: tuple[str, ...]
@@ -34,7 +34,7 @@ class PathsObservedAbsent:
 
 
 @dataclass(frozen=True)
-class DirectoriesObservedAbsent:
+class ReportDirectoriesObservedAbsent:
     """Known directories a complete full pass did not see."""
 
     paths: tuple[str, ...]
@@ -42,41 +42,41 @@ class DirectoriesObservedAbsent:
 
 
 @dataclass(frozen=True)
-class PassCompleted:
+class ReportPassCompleted:
     as_of: int
     timestamp: str
 
 
 @dataclass(frozen=True)
-class PassIncomplete:
+class ReportPassIncomplete:
     as_of: int
     diagnostics: tuple[MediaIndexDiagnostic, ...]
     timestamp: str
 
 
 @dataclass(frozen=True)
-class PassCancelled:
+class ReportPassCancelled:
     diagnostic: MediaIndexDiagnostic
     timestamp: str
 
 
 @dataclass(frozen=True)
-class PassFailed:
+class ReportPassFailed:
     diagnostic: MediaIndexDiagnostic
 
 
 @dataclass(frozen=True)
-class WorkerFailed:
+class ReportWorkerFailed:
     diagnostic: MediaIndexDiagnostic
 
 
 @dataclass(frozen=True)
-class LightPassStarted:
+class ReportLightPassStarted:
     """A light pass begins."""
 
 
 @dataclass(frozen=True)
-class DirectoryListed:
+class ReportDirectoryListed:
     """A light pass listed a known directory whose time changed."""
 
     listing: DirectoryListing | ExcludedDirectory
@@ -84,7 +84,7 @@ class DirectoryListed:
 
 
 @dataclass(frozen=True)
-class DirectoryUnobservable:
+class ReportDirectoryUnobservable:
     """A light pass could not check or list a known directory."""
 
     diagnostic: MediaIndexDiagnostic
@@ -92,7 +92,7 @@ class DirectoryUnobservable:
 
 
 @dataclass(frozen=True)
-class SubtreeWalked:
+class ReportSubtreeWalked:
     """A light pass walked a newly found directory; what it saw was already reported as observations."""
 
     path: str
@@ -103,12 +103,11 @@ class SubtreeWalked:
 
 
 @dataclass(frozen=True)
-class LightPassEnded:
+class ReportLightPassEnded:
     as_of: int
     timestamp: str
 
 
-# Commands.
 @dataclass(frozen=True)
 class AcknowledgeMutation:
     """A rename or move succeeded on the filesystem; `record` is the observed destination, absent when it is not eligible."""
@@ -119,7 +118,7 @@ class AcknowledgeMutation:
 
 
 @dataclass(frozen=True)
-class MutationNotIndexed:
+class ReportMutationNotIndexed:
     """A rename or move succeeded on the filesystem, but its destination could not be observed."""
 
     source: str
@@ -132,23 +131,23 @@ class ForgetProtections:
     """The root's pass has ended, however it ended: no older observation is in flight any more."""
 
 
-type KnowledgeMessage = (
-    PassStarted
-    | FilesObserved
-    | DirectoriesObserved
-    | PathsObservedAbsent
-    | DirectoriesObservedAbsent
-    | PassCompleted
-    | PassIncomplete
-    | PassCancelled
-    | PassFailed
-    | WorkerFailed
-    | LightPassStarted
-    | DirectoryListed
-    | DirectoryUnobservable
-    | SubtreeWalked
-    | LightPassEnded
+type KnowledgeCommand = (
+    ReportPassStarted
+    | ReportFilesObserved
+    | ReportDirectoriesObserved
+    | ReportPathsObservedAbsent
+    | ReportDirectoriesObservedAbsent
+    | ReportPassCompleted
+    | ReportPassIncomplete
+    | ReportPassCancelled
+    | ReportPassFailed
+    | ReportWorkerFailed
+    | ReportLightPassStarted
+    | ReportDirectoryListed
+    | ReportDirectoryUnobservable
+    | ReportSubtreeWalked
+    | ReportLightPassEnded
     | AcknowledgeMutation
-    | MutationNotIndexed
+    | ReportMutationNotIndexed
     | ForgetProtections
 )
