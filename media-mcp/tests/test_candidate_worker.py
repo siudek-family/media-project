@@ -115,15 +115,15 @@ def test_published_change_triggers_recompute_and_reads_only_new_files(setup) -> 
     assert [item["relative_path"] for item in worker.candidates()["rename_candidates"]] == ["2020/05/b.jpg"]
 
 
-def test_list_beyond_twenty_files_is_truncated(setup) -> None:
+def test_list_beyond_fifty_files_is_truncated(setup) -> None:
     root, view, reader, worker = setup
-    for index in range(25):
+    for index in range(60):
         reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
         _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
     _verify(view)
     _until(lambda: worker.candidates()["current"])
     response = worker.candidates()
-    assert len(response["rename_candidates"]) == 20 and response["rename_candidates_truncated"]
+    assert len(response["rename_candidates"]) == 50 and response["rename_candidates_truncated"]
     assert response["misplaced"] == [] and not response["misplaced_truncated"]
 
 
@@ -134,12 +134,13 @@ def test_first_computation_publishes_partial_results(setup) -> None:
         reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
         _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
     _verify(view)
-    _until(lambda: worker.candidates()["rename_candidates_truncated"])
+    # The walk waits in its second batch, so only the 40 files of the first one are listed.
+    _until(lambda: len(_listed(worker)) == 40)
     partial = worker.candidates()
-    assert partial["state"] == "computing" and not partial["current"] and len(partial["rename_candidates"]) == 20
+    assert partial["state"] == "computing" and not partial["current"] and not partial["rename_candidates_truncated"]
     reader.gate.set()
     _until(lambda: worker.candidates()["current"])
-    assert worker.candidates()["state"] == "ready"
+    assert worker.candidates()["state"] == "ready" and len(_listed(worker)) == 45
 
 
 def test_missing_exiftool_reports_unavailable(setup) -> None:
@@ -185,11 +186,11 @@ def test_partial_entry_of_a_renamed_file_is_not_returned(setup) -> None:
         reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
         _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
     _verify(view)
-    _until(lambda: len(_listed(worker)) == 20)
+    _until(lambda: len(_listed(worker)) == 40)
     _rename(root, view, "2020/05/IMG_00.jpg", "20200501-080000.IMG_00.jpg")
     response = worker.candidates()
-    assert "2020/05/IMG_00.jpg" not in _listed(worker) and len(response["rename_candidates"]) == 19
-    assert not response["current"] and response["rename_candidates_truncated"]
+    assert "2020/05/IMG_00.jpg" not in _listed(worker) and len(response["rename_candidates"]) == 39
+    assert not response["current"] and not response["rename_candidates_truncated"]
     reader.gate.set()
     _until(lambda: worker.candidates()["current"])
 
@@ -224,18 +225,18 @@ def test_renames_during_the_first_computation_restart_it(setup) -> None:
         _add(root, view, f"2020/05/IMG_{index:03d}.jpg")
     _verify(view)
     # The first batch (IMG_000..039) is read; the walk then waits in the second batch (IMG_040..079).
-    _until(lambda: len(_listed(worker)) == 20)
-    for index in range(20):
+    _until(lambda: len(_listed(worker)) == 40)
+    for index in range(40):
         _rename(root, view, f"2020/05/IMG_{index:03d}.jpg", f"20200501-080000.IMG_{index:03d}.jpg")
     before = len(reader.reads)
     reader.gate.set()
-    # The original walk would now wait on IMG_080 with its old list; the restarted walk lists the next twenty from cached dates.
-    _until(lambda: _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(20, 40)])
+    # The original walk would now wait on IMG_080 with its old list; the restarted walk lists the next files from cached dates.
+    _until(lambda: _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(40, 80)])
     assert worker.candidates()["state"] == "computing"
     held.set()
     _until(lambda: worker.candidates()["current"])
     assert worker.candidates()["state"] == "ready"
-    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(20, 40)]
+    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(40, 90)]
     # No file read before the restart is read again after it.
     assert reader.reads[before:] == [f"IMG_{index:03d}.jpg" for index in range(40, 125)]
     assert len(reader.reads) == len(set(reader.reads)) == 125
@@ -249,7 +250,7 @@ def test_format_fixes_are_returned_during_the_first_walk(setup) -> None:
         reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
         _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
     _verify(view)
-    _until(lambda: worker.candidates()["rename_candidates_truncated"])
+    _until(lambda: len(_listed(worker)) == 40)
     partial = worker.candidates()
     assert partial["state"] == "computing" and partial["format_fixes_total"] == 1
     reader.gate.set()
@@ -299,26 +300,26 @@ def _month(root: Path, view: KnowledgeBase, reader: FakeReader, first: int, last
 
 def test_proposals_and_misplaced_files_appear_during_discovery(setup) -> None:
     root, view, reader, worker = setup
-    _month(root, view, reader, 0, 45)
+    _month(root, view, reader, 0, 60)
     reader.dates["late.jpg"] = "2019:01:01 08:00:00"
     _add(root, view, "2020/05/late.jpg")
-    # The misplaced file lies beyond the 20 listed proposals and the first batch of reads.
+    # The misplaced file lies beyond the 50 listed proposals and the first batch of reads.
     _until(lambda: worker.candidates()["misplaced"] != [])
     response = worker.candidates()
-    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(20)] and response["rename_candidates_truncated"]
+    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(50)] and response["rename_candidates_truncated"]
     assert [item["relative_path"] for item in response["misplaced"]] == ["2020/05/late.jpg"]
     time.sleep(0.3)  # Well past the end of the computation: finishing does not make it complete.
     response = worker.candidates()
     assert response["state"] == "computing" and response["computed_revision"] is None
     assert not response["current"] and not response["verified"]
-    assert len(reader.reads) == 46
+    assert len(reader.reads) == 61
 
 
 def test_discovery_does_not_abandon_a_running_computation(setup) -> None:
     root, view, reader, worker = setup
     reader.gate = threading.Event()
     first = _month(root, view, reader, 0, 90)
-    _until(lambda: len(_listed(worker)) == 20)
+    _until(lambda: len(_listed(worker)) == 40)
     snapshot = list(reader.reads)
     # Found while the computation waits in its second batch; a restarted walk would read it next.
     reader.dates["A.jpg"] = "2020:05:01 08:00:00"
@@ -339,7 +340,7 @@ def test_partial_results_continue_after_a_provisional_computation(setup) -> None
     reader.hold = ("IMG_050.jpg", held)
     _month(root, view, reader, 5, 60)
     # The next computation waits in its second batch, but what it found in the first one is already listed.
-    _until(lambda: len(_listed(worker)) == 20)
+    _until(lambda: len(_listed(worker)) == 40)
     assert "IMG_050.jpg" not in reader.reads
     held.set()
     _verify(view)
@@ -350,7 +351,7 @@ def test_end_of_discovery_abandons_a_provisional_computation(setup) -> None:
     root, view, reader, worker = setup
     reader.gate = threading.Event()
     first = _month(root, view, reader, 0, 125)
-    _until(lambda: len(_listed(worker)) == 20)
+    _until(lambda: len(_listed(worker)) == 40)
     held = threading.Event()
     reader.hold = ("IMG_080.jpg", held)
     _add(root, view, "2020/05/20200501-080000.a b.jpg")
@@ -369,14 +370,14 @@ def test_rename_during_discovery_restarts_the_computation(setup) -> None:
     held = threading.Event()
     reader.hold = ("IMG_080.jpg", held)
     names = _month(root, view, reader, 0, 125)
-    _until(lambda: len(_listed(worker)) == 20)
-    for name in names[:20]:
+    _until(lambda: len(_listed(worker)) == 40)
+    for name in names[:40]:
         (root / "2020/05" / name).rename(root / f"2020/05/20200501-080000.{name}")
         record = FileMetadata(f"20200501-080000.{name}", f"2020/05/20200501-080000.{name}", 1, "t")
         view.handle(commands.AcknowledgeMutation(f"2020/05/{name}", record.relative_path, record))
     assert _listed(worker) == []
     reader.gate.set()
-    _until(lambda: _listed(worker) == [f"2020/05/{name}" for name in names[20:40]])
+    _until(lambda: _listed(worker) == [f"2020/05/{name}" for name in names[40:80]])
     assert worker.candidates()["state"] == "computing"
     held.set()
     _until(lambda: len(reader.reads) == 125)
@@ -445,7 +446,7 @@ def test_later_full_pass_without_changes_lets_a_computation_finish(setup) -> Non
     names = [f"IMG_{index:03d}.jpg" for index in range(90)]
     _month(root, view, reader, 0, 90)
     _verify(view)
-    _until(lambda: len(_listed(worker)) == 20)
+    _until(lambda: len(_listed(worker)) == 40)
     walks: list[int] = []
     snapshot_paths = view.snapshot_paths
     view.snapshot_paths = lambda: (walks.append(len(reader.reads)), snapshot_paths())[1]
