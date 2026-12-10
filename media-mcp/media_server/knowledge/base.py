@@ -78,6 +78,12 @@ class KnowledgeBase:
         with self._lock:
             return self._root.status()
 
+    def totals(self) -> tuple[int, int]:
+        """Number and total size in bytes of the indexed files."""
+        with self._lock:
+            extensions = self._root.extension_totals()
+        return sum(files for _, files, _ in extensions), sum(size for _, _, size in extensions)
+
     def stats(self) -> dict[str, object]:
         """Status fields plus collection statistics; the lock is held only to copy per-extension totals."""
         with self._lock:

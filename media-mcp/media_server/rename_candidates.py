@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
+from media_server import telemetry
 from media_server.errors import MediaAccessError
 from media_server.exiftool import ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
@@ -217,6 +218,10 @@ class CandidateWorker:
     def _compute(self) -> None:
         if not self.view.full_pass_ended():
             return
+        with telemetry.span("rename_candidates.compute") as span:
+            span.set_attribute("media.rename_candidates.outcome", self._compute_lists())
+
+    def _compute_lists(self) -> Literal["ready", "unavailable", "abandoned"]:
         with self._lock:
             current = self._result
             current.state = "computing"
@@ -245,7 +250,7 @@ class CandidateWorker:
             lists = build_lists(paths, lookup, progress=progress, fixes=fixes, folders=folders)
         except _Stopped, _Superseded:
             # Abandoned: the published lists stay until the next computation, which a superseded walk has pending.
-            return
+            return "abandoned"
         except ExiftoolUnavailable as error:
             logger.warning("Rename candidates are unavailable: %s", error)
             result = RootCandidates("unavailable", None, fixes, f"Metadata reading is unavailable: {error}")
@@ -257,6 +262,7 @@ class CandidateWorker:
             result = RootCandidates("ready", revision, lists)
         with self._lock:
             self._result = result
+        return "ready" if result.state == "ready" else "unavailable"
 
     def candidates(self) -> dict[str, object]:
         """The tool response (design D8)."""

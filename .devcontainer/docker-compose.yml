@@ -1,7 +1,9 @@
-# Two containers:
+# Three containers:
 # - dev: VS Code, Claude Code and the other tools. It has NO access to the media library.
 # - media-mcp: the media MCP server, the only container that mounts /mnt/media.
-# They talk over the internal compose network at http://media-mcp:8000/mcp; no port is published to the host.
+# - telemetry: the Aspire Dashboard, which shows the media server's traces, logs and metrics live.
+# They talk over the internal compose network. The only port published to the host is the dashboard's, on loopback:
+# http://localhost:18888.
 name: media_project
 
 services:
@@ -23,8 +25,25 @@ services:
     restart: unless-stopped
     environment:
       MEDIA_MCP_ALLOWED_HOSTS: "media-mcp:*"
+      # Remove the endpoint to turn telemetry off. The server also runs while the telemetry container is down.
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://telemetry:18890"
+      # A fixed identity, or the dashboard lists every restart as another instance.
+      OTEL_RESOURCE_ATTRIBUTES: "service.instance.id=media-mcp"
+      # Export sooner than the defaults (5 s, 5 s and 60 s), for live viewing. In milliseconds.
+      OTEL_BSP_SCHEDULE_DELAY: "1000"
+      OTEL_BLRP_SCHEDULE_DELAY: "1000"
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
     volumes:
       - /mnt/x/OneDrive/Osobiste/Media:/mnt/media
+
+  telemetry:
+    image: mcr.microsoft.com/aspire/dashboard:17.0.1
+    restart: unless-stopped
+    environment:
+      # No login, for the UI, the read API and OTLP alike: keep the published port on loopback.
+      ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+    ports:
+      - "127.0.0.1:18888:18888"
 
 volumes:
   ssh:

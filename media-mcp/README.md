@@ -45,12 +45,13 @@ It does not read arbitrary file contents (only embedded date metadata of rename 
 3. Grant the Windows account running VS Code only the filesystem permissions required for the configured media and catalog directories. Application path validation is not a replacement for operating-system ACL isolation.
 4. Start/restart `media-files` in VS Code. `.vscode/mcp.json` invokes `uv run --locked media-mcp` with `media-mcp/` as the working directory. `uv` creates `.venv` if missing, synchronizes the local package and its runtime dependencies from `uv.lock`, then starts the server over stdio. No manual environment setup or `pip` command is needed for normal use.
 
-### Dev container: two containers
+### Dev container: three containers
 
-The dev container (`../.devcontainer/`) runs as two Docker Compose services so that the AI tools in the workspace cannot read the media library directly:
+The dev container (`../.devcontainer/`) runs as three Docker Compose services so that the AI tools in the workspace cannot read the media library directly:
 
 - `dev` runs VS Code, Claude Code and Copilot CLI. It does **not** mount `/mnt/media`.
 - `media-mcp` is the only container that mounts the library. It runs this server from an image built from `media-mcp/Dockerfile` (build context: this folder), with `MEDIA_MCP_TRANSPORT=streamable-http`, and serves `http://media-mcp:8000/mcp` on the internal compose network only. The repository-root `.mcp.json` points Claude Code at that URL.
+- `telemetry` runs the Aspire Dashboard, which shows what `media-mcp` is doing (see [Telemetry](#telemetry)). It does not mount the library, but the telemetry it receives names media-relative paths.
 
 The server code is copied into the `media-mcp` image when it is built, so code changes made in `dev` take effect only after you rebuild that container. Review changes to `media_server/` before rebuilding. The index is held in memory only and needs no volume; it is rebuilt each time the container starts.
 
@@ -60,7 +61,7 @@ To rebuild the `media-mcp` container, run this on the host (the `dev` container 
 docker compose -f .devcontainer/docker-compose.yml up -d --build media-mcp
 ```
 
-This rebuilds the image from `media-mcp/Dockerfile` and replaces only the running `media-mcp` container; `dev` keeps running. Add `--no-cache` to `docker compose -f .devcontainer/docker-compose.yml build media-mcp` first if you need a clean build. **Dev Containers: Rebuild Container** in VS Code also works but rebuilds both containers. After a rebuild, reconnect `media_files` in Claude Code with `/mcp` if the connection dropped.
+This rebuilds the image from `media-mcp/Dockerfile` and replaces only the running `media-mcp` container; `dev` keeps running. Add `--no-cache` to `docker compose -f .devcontainer/docker-compose.yml build media-mcp` first if you need a clean build. **Dev Containers: Rebuild Container** in VS Code also works but rebuilds `dev` as well. After a rebuild, reconnect `media_files` in Claude Code with `/mcp` if the connection dropped.
 
 Outside the container, `uv run --locked media-mcp` still serves over stdio. `MEDIA_MCP_TRANSPORT` (`stdio` or `streamable-http`), `MEDIA_MCP_HOST`, `MEDIA_MCP_PORT` and `MEDIA_MCP_ALLOWED_HOSTS` (comma-separated `Host` header patterns such as `media-mcp:*`, in addition to localhost) configure the HTTP transport.
 
@@ -258,6 +259,37 @@ In the dated library:
 - A change of extension case only (`….JPG` to `….jpg`) works on case-insensitive filesystems such as Windows drives mounted in WSL.
 
 A refused rename is reported as a tool error that names the expected path, for example `In the dated library 2003/08/HPIM0225.JPG may only be renamed to its normalized name: 2003/08/20030825-155628.HPIM0225.jpg`, or says why the file cannot be renamed. Nothing changes on disk or in the index.
+
+### Telemetry
+
+The server can export OpenTelemetry traces, logs and metrics over OTLP/HTTP. In the dev container setup this is on, and the Aspire Dashboard shows the data live at <http://localhost:18888>. Start or update both containers on the host from the repository root:
+
+```bash
+docker compose -f .devcontainer/docker-compose.yml up -d --build media-mcp telemetry
+```
+
+Telemetry is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTEL_SDK_DISABLED` is not `true`, so a server started over stdio exports nothing by default. The other standard `OTEL_*` variables, such as `OTEL_SERVICE_NAME`, `OTEL_BSP_SCHEDULE_DELAY` and `OTEL_METRIC_EXPORT_INTERVAL`, apply as well; `docker-compose.yml` shortens the export intervals for live viewing. The server works normally while the endpoint is unreachable: it logs each batch it gives up on to stderr, and waits at most 3 seconds at shutdown to send what is left.
+
+| Span | Meaning |
+| --- | --- |
+| `tools/call <tool>` | One MCP tool call, opened by the MCP SDK (other requests, such as `tools/list`, get one too). Tools that work on files add `media.path`, or `media.source_path` and `media.destination_path`, as the client sent them. |
+| `index.acknowledge_mutation` | The part of a rename or move spent waiting for the index to record it. |
+| `index.full_pass`, `index.light_pass` | One index pass, with its outcome (`completed`, `incomplete`, `failed` or `cancelled`) and counts of files, directories and errors. |
+| `rename_candidates.compute` | One computation of the rename proposals, with its outcome (`ready`, `unavailable`, or `abandoned` because the index changed or the server is stopping). |
+| `exiftool.read_tags` | One exiftool batch, with the numbers of files requested and read. |
+
+In Claude Code, `/telemetry <view>` opens a prepared view in the browser, for example `/telemetry tools`, `/telemetry errors` or `/telemetry index`; asking to see what the server is doing works as well. The views are defined in `../.agents/skills/telemetry/`.
+
+A span is exported when it ends, so the first full pass of a large library appears only once it has finished.
+
+| Metric | Meaning |
+| --- | --- |
+| `mcp.server.operation.duration` | Duration of tool calls, by tool and error type |
+| `media.index.pass.duration` | Duration of index passes, by kind and outcome |
+| `media.exiftool.duration` | Duration of exiftool batches |
+| `media.index.files`, `media.index.size` | Files and bytes in the index |
+
+Spans and log messages contain media-relative paths and file names; metrics never do. The dashboard needs no login and keeps data in memory only, so restarting its container clears it. Its port is published on the host's loopback interface only, but anyone using that computer, and every program in the `dev` container (at `http://telemetry:18888`, including its `/api/telemetry/` read API), can read the data.
 
 ### Development checks
 
