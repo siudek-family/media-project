@@ -180,12 +180,13 @@ def test_absences_and_completion_are_ignored_after_a_newer_mutation_failure() ->
     assert events.ReconciliationNeeded() in outcomes
     assert knowledge.handle(absent("kept", as_of=as_of)) == []
     assert knowledge.handle(commands.ReportDirectoriesObservedAbsent(("gone",), as_of)) == []
-    assert knowledge.handle(commands.ReportPassIncomplete(as_of, (diagnostic("access_denied"),), "t1")) == []
+    # The pass proves nothing, but it has ended, and with it discovery.
+    assert knowledge.handle(commands.ReportPassIncomplete(as_of, (diagnostic("access_denied"),), "t1")) == [events.FullPassEnded()]
     assert knowledge.handle(commands.ReportPassCompleted(as_of, "ignored")) == []
     assert knowledge.paths() == ["kept"]
     assert "gone" in knowledge.directories
     assert summary(knowledge) == ({"name": "error"}, ["mutation_failed"])
-    assert not knowledge.full_pass_ended
+    assert knowledge.full_pass_ended and not knowledge.light_pass_allowed()
     # The retry pass starts after the failure, so it may complete and clears the failure.
     retry = start(knowledge)
     knowledge.handle(absent("kept", as_of=retry))
@@ -453,6 +454,7 @@ RECONCILING = (*READY, commands.ReportPassStarted())
 DEGRADED = (commands.ReportPassIncomplete(0, (diagnostic("access_denied"),), "l"),)
 ERROR = (commands.ReportPassFailed(diagnostic("reconciliation_failed")),)
 FAILURE = diagnostic("failure")
+NOT_INDEXED = commands.ReportMutationNotIndexed("a", "b", diagnostic("mutation_failed"))
 
 
 @pytest.mark.parametrize(
@@ -588,45 +590,58 @@ def test_directory_queries_list_parents_before_children() -> None:
 
 
 @pytest.mark.parametrize(
-    ("history", "message", "notified"),
+    ("history", "message", "change"),
     [
-        ((), observed(metadata("a")), True),
-        ((observed(metadata("a")),), observed(metadata("a")), False),
-        ((observed(metadata("a")),), absent("a"), True),
-        ((), absent("missing"), False),
-        ((), commands.AcknowledgeMutation("a", "b", metadata("b")), True),
-        ((), commands.ReportPassStarted(), False),
-        (READY, commands.ReportPassStarted(), False),
-        ((), commands.ReportPassCompleted(0, "now"), True),
-        (READY, commands.ReportPassCompleted(0, "again"), True),
-        ((), commands.ReportPassIncomplete(0, (), "t"), True),
-        ((), commands.ReportPassCancelled(diagnostic("cancelled"), "t"), True),
-        ((), commands.ReportPassFailed(diagnostic("reconciliation_failed")), True),
-        ((), commands.ReportWorkerFailed(diagnostic("worker_failed")), True),
-        ((), commands.ReportMutationNotIndexed("a", "b", diagnostic("mutation_failed")), True),
-        (ERROR, commands.ReportPassStarted(), False),
-        (ERROR, commands.ReportPassIncomplete(0, (diagnostic("access_denied"),), "t"), False),
-        (ERROR, commands.ReportPassCancelled(diagnostic("cancelled"), "t"), False),
-        ((commands.AcknowledgeMutation("a", "b", None),), commands.ForgetProtections(), False),
+        ((), observed(metadata("a")), events.FilesDiscovered()),
+        ((observed(metadata("a")),), observed(metadata("a")), None),
+        ((observed(metadata("a")),), absent("a"), events.ContentChanged()),
+        ((), absent("missing"), None),
+        ((), commands.AcknowledgeMutation("a", "b", metadata("b")), events.ContentChanged()),
+        ((), commands.ReportPassStarted(), None),
+        (READY, commands.ReportPassStarted(), None),
+        ((), commands.ReportPassCompleted(0, "now"), events.DiscoveryEnded()),
+        (READY, commands.ReportPassCompleted(0, "again"), events.StatusChanged()),
+        ((), commands.ReportPassIncomplete(0, (), "t"), events.DiscoveryEnded()),
+        ((), commands.ReportPassCancelled(diagnostic("cancelled"), "t"), events.DiscoveryEnded()),
+        ((), commands.ReportPassFailed(diagnostic("reconciliation_failed")), events.DiscoveryEnded()),
+        ((), commands.ReportWorkerFailed(diagnostic("worker_failed")), events.DiscoveryEnded()),
+        (READY, commands.ReportWorkerFailed(diagnostic("worker_failed")), events.StatusChanged()),
+        ((), commands.ReportMutationNotIndexed("a", "b", diagnostic("mutation_failed")), events.StatusChanged()),
+        (ERROR, commands.ReportPassStarted(), None),
+        (ERROR, commands.ReportPassIncomplete(0, (diagnostic("access_denied"),), "t"), None),
+        (ERROR, commands.ReportPassCancelled(diagnostic("cancelled"), "t"), None),
+        ((commands.AcknowledgeMutation("a", "b", None),), commands.ForgetProtections(), None),
+        # Discovery also updates records; after it ends, the same observation is an ordinary change.
+        ((observed(metadata("a")),), observed(metadata("a", 2)), events.FilesDiscovered()),
+        (READY, observed(metadata("a")), events.ContentChanged()),
+        ((commands.ReportPassFailed(diagnostic("reconciliation_failed")),), observed(metadata("a")), events.ContentChanged()),
+        # A later pass that does not succeed.
+        (READY, commands.ReportPassIncomplete(0, (), "t"), events.StatusChanged()),
+        # Discovery ends although a mutation could not be indexed during it, so that the pass proves nothing.
+        ((NOT_INDEXED,), commands.ReportPassCompleted(0, "t"), events.DiscoveryEnded()),
+        ((NOT_INDEXED,), commands.ReportPassIncomplete(0, (), "t"), events.DiscoveryEnded()),
+        ((*READY, NOT_INDEXED), commands.ReportPassCompleted(0, "t"), None),
+        # Discovery ends although the state stays an error.
+        ((NOT_INDEXED,), commands.ReportPassCancelled(diagnostic("cancelled"), "t"), events.DiscoveryEnded()),
         # A light pass wakes listeners only when it changes the index.
-        (READY, commands.ReportLightPassStarted(), False),
-        (READY, directories("a"), False),
-        ((*READY, directories("a")), commands.ReportDirectoryListed(listing("a"), 0), False),
-        ((*READY, directories("a")), commands.ReportDirectoryListed(listing("a", metadata("a/new.jpg")), 0), True),
-        (READY, commands.ReportDirectoryUnobservable(diagnostic("unobservable", "a"), 0), False),
-        (READY, commands.ReportLightPassEnded(0, "t"), False),
+        (READY, commands.ReportLightPassStarted(), None),
+        (READY, directories("a"), None),
+        ((*READY, directories("a")), commands.ReportDirectoryListed(listing("a"), 0), None),
+        ((*READY, directories("a")), commands.ReportDirectoryListed(listing("a", metadata("a/new.jpg")), 0), events.ContentChanged()),
+        (READY, commands.ReportDirectoryUnobservable(diagnostic("unobservable", "a"), 0), None),
+        (READY, commands.ReportLightPassEnded(0, "t"), None),
     ],
 )
-def test_listeners_hear_content_changes_and_full_pass_outcomes(
-    history: tuple[commands.KnowledgeCommand, ...], message: commands.KnowledgeCommand, notified: bool
+def test_listeners_hear_what_kind_of_change_happened(
+    history: tuple[commands.KnowledgeCommand, ...], message: commands.KnowledgeCommand, change: events.IndexChange | None
 ) -> None:
     base = KnowledgeBase()
     for earlier in history:
         base.handle(earlier)
-    calls: list[None] = []
-    base.subscribe(lambda: calls.append(None))
+    calls: list[events.IndexChange] = []
+    base.subscribe(calls.append)
     base.handle(message)
-    assert calls == ([None] if notified else [])
+    assert calls == ([] if change is None else [change])
 
 
 def test_readme_examples_match_status_responses() -> None:

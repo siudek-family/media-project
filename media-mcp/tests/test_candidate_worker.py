@@ -8,11 +8,11 @@ import pytest
 
 from media_server.exiftool import ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
-from media_server.knowledge import KnowledgeBase, commands
-from media_server.media_index import FileMetadata
+from media_server.knowledge import KnowledgeBase, commands, events
+from media_server.media_index import FileMetadata, MediaIndexDiagnostic
 from media_server.media_root import MediaRoot
 from media_server.normalization import candidate
-from media_server.rename_candidates import CandidateWorker, CaptureDateReader
+from media_server.rename_candidates import CandidateWorker, CaptureDateReader, _Quiet, _Scheduled, _Superseded
 
 
 class FakeReader:
@@ -70,14 +70,12 @@ def _verify(view: KnowledgeBase) -> None:
     view.handle(commands.ReportPassCompleted(0, "2026-12-06T00:00:00+00:00"))
 
 
-def test_lists_wait_for_first_verified_pass_then_appear(setup) -> None:
+def test_complete_lists_after_discovery(setup) -> None:
     root, view, reader, worker = setup
+    assert worker.candidates()["state"] == "pending"
     reader.dates = {"IMG_1.JPG": "2020:05:12 14:30:15", "IMG_2.jpg": "2019:03:02 10:00:00"}
     _add(root, view, "2020/05/IMG_1.JPG")
     _add(root, view, "2020/05/IMG_2.jpg")
-    time.sleep(0.3)
-    assert reader.reads == []
-    assert worker.candidates()["state"] == "pending"
     _verify(view)
     _until(lambda: worker.candidates()["current"])
     response = worker.candidates()
@@ -285,6 +283,201 @@ def test_stop_ends_the_thread(setup) -> None:
     *_, worker = setup
     worker.stop()
     assert not worker._thread.is_alive()
+
+
+# Lists during discovery, before the first full pass has ended
+
+
+def _month(root: Path, view: KnowledgeBase, reader: FakeReader, first: int, last: int) -> list[str]:
+    """Discover 2020/05/IMG_<first>..<last - 1>.jpg, each with a capture date in May 2020; returns their names."""
+    names = [f"IMG_{index:03d}.jpg" for index in range(first, last)]
+    for name in names:
+        reader.dates[name] = "2020:05:01 08:00:00"
+        _add(root, view, f"2020/05/{name}")
+    return names
+
+
+def test_proposals_and_misplaced_files_appear_during_discovery(setup) -> None:
+    root, view, reader, worker = setup
+    _month(root, view, reader, 0, 45)
+    reader.dates["late.jpg"] = "2019:01:01 08:00:00"
+    _add(root, view, "2020/05/late.jpg")
+    # The misplaced file lies beyond the 20 listed proposals and the first batch of reads.
+    _until(lambda: worker.candidates()["misplaced"] != [])
+    response = worker.candidates()
+    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(20)] and response["rename_candidates_truncated"]
+    assert [item["relative_path"] for item in response["misplaced"]] == ["2020/05/late.jpg"]
+    time.sleep(0.3)  # Well past the end of the computation: finishing does not make it complete.
+    response = worker.candidates()
+    assert response["state"] == "computing" and response["computed_revision"] is None
+    assert not response["current"] and not response["verified"]
+    assert len(reader.reads) == 46
+
+
+def test_discovery_does_not_abandon_a_running_computation(setup) -> None:
+    root, view, reader, worker = setup
+    reader.gate = threading.Event()
+    first = _month(root, view, reader, 0, 90)
+    _until(lambda: len(_listed(worker)) == 20)
+    snapshot = list(reader.reads)
+    # Found while the computation waits in its second batch; a restarted walk would read it next.
+    reader.dates["A.jpg"] = "2020:05:01 08:00:00"
+    _add(root, view, "2020/05/A.jpg")
+    time.sleep(0.3)
+    reader.gate.set()
+    _until(lambda: "2020/05/A.jpg" in _listed(worker))
+    # The walk went on to the end of its files; only then did the next one read the new file.
+    assert snapshot == first[:40] and reader.reads == [*first, "A.jpg"]
+    assert worker.candidates()["state"] == "computing"
+
+
+def test_partial_results_continue_after_a_provisional_computation(setup) -> None:
+    root, view, reader, worker = setup
+    _month(root, view, reader, 0, 5)
+    _until(lambda: len(_listed(worker)) == 5)
+    held = threading.Event()
+    reader.hold = ("IMG_050.jpg", held)
+    _month(root, view, reader, 5, 60)
+    # The next computation waits in its second batch, but what it found in the first one is already listed.
+    _until(lambda: len(_listed(worker)) == 20)
+    assert "IMG_050.jpg" not in reader.reads
+    held.set()
+    _verify(view)
+    _until(lambda: worker.candidates()["current"])
+
+
+def test_end_of_discovery_abandons_a_provisional_computation(setup) -> None:
+    root, view, reader, worker = setup
+    reader.gate = threading.Event()
+    first = _month(root, view, reader, 0, 125)
+    _until(lambda: len(_listed(worker)) == 20)
+    held = threading.Event()
+    reader.hold = ("IMG_080.jpg", held)
+    _add(root, view, "2020/05/20200501-080000.a b.jpg")
+    _verify(view)
+    reader.gate.set()
+    # The format fix was found after the running computation started, which would otherwise wait on IMG_080 without it.
+    _until(lambda: worker.candidates()["format_fixes_total"] == 1)
+    held.set()
+    _until(lambda: worker.candidates()["current"])
+    assert worker.candidates()["state"] == "ready" and reader.reads == first
+
+
+def test_rename_during_discovery_restarts_the_computation(setup) -> None:
+    root, view, reader, worker = setup
+    reader.gate = threading.Event()
+    held = threading.Event()
+    reader.hold = ("IMG_080.jpg", held)
+    names = _month(root, view, reader, 0, 125)
+    _until(lambda: len(_listed(worker)) == 20)
+    for name in names[:20]:
+        (root / "2020/05" / name).rename(root / f"2020/05/20200501-080000.{name}")
+        record = FileMetadata(f"20200501-080000.{name}", f"2020/05/20200501-080000.{name}", 1, "t")
+        view.handle(commands.AcknowledgeMutation(f"2020/05/{name}", record.relative_path, record))
+    assert _listed(worker) == []
+    reader.gate.set()
+    _until(lambda: _listed(worker) == [f"2020/05/{name}" for name in names[20:40]])
+    assert worker.candidates()["state"] == "computing"
+    held.set()
+    _until(lambda: len(reader.reads) == 125)
+    assert reader.reads == names
+
+
+def test_provisional_computation_keeps_dates_of_files_not_yet_discovered(setup) -> None:
+    root, view, reader, worker = setup
+    reader.dates["early.jpg"] = "2020:05:01 08:00:00"
+    (root / "2020/05/early.jpg").write_bytes(b"x")
+    assert worker.dates.capture_date_of("2020/05/early.jpg") is not None  # As rename_media_file reads it.
+    _month(root, view, reader, 0, 5)
+    _until(lambda: len(_listed(worker)) == 5)
+    time.sleep(0.2)
+    assert worker.dates.cached("2020/05/early.jpg")
+    _verify(view)
+    _until(lambda: worker.candidates()["current"])
+    assert not worker.dates.cached("2020/05/early.jpg")
+
+
+def test_missing_exiftool_is_reported_and_retried_during_discovery(setup) -> None:
+    root, view, reader, worker = setup
+    reader.unavailable = True
+    _month(root, view, reader, 0, 1)
+    _until(lambda: worker.candidates()["state"] == "unavailable")
+    reader.unavailable = False
+    _month(root, view, reader, 1, 2)
+    _until(lambda: len(_listed(worker)) == 2)
+    assert worker.candidates()["state"] == "computing" and worker.candidates()["error"] is None
+
+
+def test_failed_index_worker_ends_provisional_lists(setup) -> None:
+    root, view, reader, worker = setup
+    _month(root, view, reader, 0, 3)
+    _until(lambda: len(_listed(worker)) == 3)
+    view.handle(commands.ReportWorkerFailed(MediaIndexDiagnostic(".", "worker_failed", "Simulated.")))
+    # Nothing would ever complete the lists, so they must not claim to be still computing; nor are they current.
+    _until(lambda: worker.candidates()["state"] == "ready")
+    response = worker.candidates()
+    assert len(_listed(worker)) == 3 and not response["verified"] and not response["current"]
+
+
+def test_response_pairs_the_state_with_its_error(setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, view, reader, worker = setup
+    reader.unavailable = True
+    _add(root, view, "2020/05/20200501-080000.a b.jpg")
+    _month(root, view, reader, 0, 1)
+    _until(lambda: worker.candidates()["state"] == "unavailable")
+    indexed = worker._indexed
+
+    def restarted_meanwhile(relative_path: str) -> bool:
+        worker._result.state, worker._result.error = "computing", None  # As the worker does when the next computation starts.
+        return indexed(relative_path)
+
+    monkeypatch.setattr(worker, "_indexed", restarted_meanwhile)
+    response = worker.candidates()
+    assert response["state"] == "unavailable" and response["error"] is not None
+
+
+# What abandons a computation after discovery
+
+
+def test_later_full_pass_without_changes_lets_a_computation_finish(setup) -> None:
+    root, view, reader, worker = setup
+    reader.gate = threading.Event()
+    names = [f"IMG_{index:03d}.jpg" for index in range(90)]
+    _month(root, view, reader, 0, 90)
+    _verify(view)
+    _until(lambda: len(_listed(worker)) == 20)
+    walks: list[int] = []
+    snapshot_paths = view.snapshot_paths
+    view.snapshot_paths = lambda: (walks.append(len(reader.reads)), snapshot_paths())[1]
+    view.handle(commands.ReportPassStarted())
+    _verify(view)
+    reader.gate.set()
+    _until(lambda: walks != [])
+    # The next computation started only after the running one had read every file.
+    assert walks[0] == 90 and reader.reads == names
+    _until(lambda: worker.candidates()["current"])
+
+
+def test_scheduling_changes_neither_supersede_nor_delay_a_restart(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [100.0]
+    monkeypatch.setattr("media_server.rename_candidates.time.monotonic", lambda: clock[0])
+    worker = CandidateWorker(KnowledgeBase(), None, 2.0, 10.0)  # type: ignore[arg-type]
+
+    def at(now: float, change: events.IndexChange) -> object:
+        clock[0] = now
+        worker.notify(change)
+        return worker._debounce
+
+    assert at(100, events.FilesDiscovered()) == _Scheduled(100, 100)
+    assert at(101, events.StatusChanged()) == _Scheduled(100, 101)
+    # A rename long after the first discovery waits for further renames, not for the cap of the discovery batches.
+    assert at(109, events.ContentChanged()) == _Superseded(109, 109)
+    assert at(110, events.FilesDiscovered()) == _Superseded(109, 109)
+    assert at(110, events.ContentChanged()) == _Superseded(109, 110)
+    assert worker._due() == 2.0
+    clock[0] = 112
+    assert worker._due() is None and worker._debounce == _Quiet()
+    assert at(120, events.DiscoveryEnded()) == _Superseded(120, 120)
 
 
 # Single-file capture date lookup for the rename check

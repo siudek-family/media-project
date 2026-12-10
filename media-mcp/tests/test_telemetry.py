@@ -261,8 +261,11 @@ def test_candidate_computation_contains_its_exiftool_reads(
     coordinator = MediaFilesystemCoordinator(service, MediaIndexConfiguration())
     exiftool = ExiftoolClient()
     worker = CandidateWorker(coordinator.view, CaptureDateReader(service, exiftool, service.timezone))
-    worker._compute()
-    assert not named(spans, "rename_candidates.compute")  # Nothing is computed before the first full pass.
+    worker._compute()  # Before the first full pass has ended: provisional.
+    [provisional] = named(spans, "rename_candidates.compute")
+    assert provisional.attributes["media.rename_candidates.outcome"] == "partial"
+    assert not logged(logs, "Rename candidates computed")
+    spans.clear()
 
     try:
         coordinator._scan()

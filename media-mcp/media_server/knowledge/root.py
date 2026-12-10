@@ -88,15 +88,17 @@ class RootKnowledge:
                 known = tuple(path for path in paths if path in self.directories)
                 return [] if self._failed_after(as_of) or not known else [events.DirectoriesForgotten(known)]
             case commands.ReportPassCompleted(as_of, timestamp):
-                return [] if self._failed_after(as_of) else [events.FullPassEnded(), events.PassSucceeded(timestamp)]
+                return self._discovery_end() if self._failed_after(as_of) else [events.FullPassEnded(), events.PassSucceeded(timestamp)]
             case commands.ReportPassIncomplete(as_of, diagnostics, timestamp):
-                return [] if self._failed_after(as_of) else [events.FullPassEnded(), self._pass_not_succeeded(diagnostics, timestamp)]
+                if self._failed_after(as_of):
+                    return self._discovery_end()
+                return [events.FullPassEnded(), self._pass_not_succeeded(diagnostics, timestamp)]
             case commands.ReportPassCancelled(diagnostic, timestamp):
                 return [events.FullPassEnded(), self._pass_not_succeeded((diagnostic,), timestamp)]
             case commands.ReportPassFailed(diagnostic):
                 return [events.FullPassEnded(), events.StateChanged(Error((diagnostic,)))]
             case commands.ReportWorkerFailed(diagnostic):
-                return [events.StateChanged(Error((diagnostic,)))]
+                return [*self._discovery_end(), events.StateChanged(Error((diagnostic,)))]
             case commands.ReportLightPassStarted():
                 return [events.LightPassOpened(self.epoch)]
             case commands.ReportDirectoryListed(listing, as_of):
@@ -120,6 +122,10 @@ class RootKnowledge:
                 ]
             case commands.ForgetProtections():
                 return [events.ProtectionsForgotten()] if self.protections else []
+
+    def _discovery_end(self) -> list[events.KnowledgeEvent]:
+        """For a pass whose outcome does not count, or a failed worker: the first full pass has ended all the same."""
+        return [] if self.full_pass_ended else [events.FullPassEnded()]
 
     def _state_at_pass_start(self) -> RootState:
         match self.state:

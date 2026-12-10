@@ -43,7 +43,14 @@ def run_child(config_path: Path, control: Path) -> None:
                 if server.media_index is not None and server.media_index._stop.is_set():
                     return
                 time.sleep(0.005)
-        yield from original_walk(start)
+        hold = control / "hold"
+        for observation in original_walk(start):
+            if hold.exists() and observation is not None and observation.relative_path == hold.read_text():
+                # A slow walk: it finds nothing more for now, but keeps reaching its checkpoints.
+                while hold.exists():
+                    time.sleep(0.001)
+                    yield None
+            yield observation
 
     service.walk_index = controlled_walk
     server.media_service = service
@@ -149,11 +156,11 @@ async def test_stdio_discovery_reconciliation_restart_and_cleanup(tmp_path: Path
             (root / "c.mp3").write_bytes(b"x")
 
 
-async def wait_candidates(session: ClientSession, predicate) -> dict:
+async def wait_candidates(session: ClientSession, predicate, current: bool = True) -> dict:
     deadline = time.monotonic() + 10
     while True:
         response = await call_json(session, "get_rename_candidates")
-        if response["current"] and predicate(response):
+        if response["current"] is current and predicate(response):
             return response
         assert time.monotonic() < deadline, response
         await asyncio.sleep(0.02)
@@ -205,6 +212,53 @@ async def test_stdio_rename_candidates_follow_reconciliation_and_renames(tmp_pat
                 after = await wait_candidates(session, lambda response: len(response["rename_candidates"]) == 1)
                 assert [item["relative_path"] for item in after["rename_candidates"]] == ["2020/05/clip.MP4"]
                 assert str(tmp_path) not in json.dumps(after)
+        assert (control / "stopped").read_text() == "worker joined"
+        error_log.seek(0)
+        assert "Traceback" not in error_log.read()
+
+
+@pytest.mark.anyio
+@requires_exiftool
+async def test_stdio_proposals_are_listed_and_applied_during_the_first_pass(tmp_path: Path) -> None:
+    root, catalog, control = tmp_path / "media", tmp_path / "catalog", tmp_path / "control"
+    for directory in (root / "2019/01", root / "2020/05", root / "2021/01", catalog, control):
+        directory.mkdir(parents=True)
+    write_png(root / "2020/05/IMG_1.png", EXIF_DateTimeOriginal="2020:05:12 14:30:15")
+    write_png(root / "2020/05/IMG_2.png", EXIF_DateTimeOriginal="2019:01:02 10:00:00")
+    write_png(root / "2021/01/IMG_3.png", EXIF_DateTimeOriginal="2021:01:03 10:00:00")
+    (control / "release").write_text("continue")
+    (control / "hold").write_text("2021/01")
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({"media_root": str(root), "catalog_root": str(catalog)}))
+    parameters = StdioServerParameters(
+        command=sys.executable,
+        args=[str(Path(__file__).resolve()), "--serve", str(config_path), str(control)],
+        cwd=str(Path(__file__).resolve().parents[1]),
+    )
+
+    def listed(response: dict) -> list[str]:
+        return [item["relative_path"] for item in response["rename_candidates"]]
+
+    with (control / "stderr").open("w+") as error_log:
+        async with stdio_client(parameters, errlog=error_log) as (read, write):
+            async with ClientSession(read, write, read_timeout_seconds=5) as session:
+                await session.initialize()
+                early = await wait_candidates(session, lambda response: listed(response) and response["misplaced"], current=False)
+                assert listed(early) == ["2020/05/IMG_1.png"] and early["state"] == "computing" and not early["verified"]
+                proposal = early["rename_candidates"][0]["proposed_name"]
+                result = await session.call_tool(
+                    "rename_media_file", {"source_path": "2020/05/IMG_1.png", "destination_path": f"2020/05/{proposal}"}
+                )
+                assert not result.is_error
+                folder = early["misplaced"][0]["expected_folder"]
+                result = await session.call_tool("move_media_file", {"source_path": "2020/05/IMG_2.png", "destination_folder": folder})
+                assert not result.is_error
+                moved = await wait_candidates(session, lambda response: listed(response) == ["2019/01/IMG_2.png"], current=False)
+                assert moved["misplaced"] == []
+                assert (await call_json(session, "get_media_index_status"))["state"] == {"name": "scanning"}
+                (control / "hold").unlink()
+                final = await wait_candidates(session, lambda response: True)
+                assert listed(final) == ["2019/01/IMG_2.png", "2021/01/IMG_3.png"] and final["state"] == "ready"
         assert (control / "stopped").read_text() == "worker joined"
         error_log.seek(0)
         assert "Traceback" not in error_log.read()

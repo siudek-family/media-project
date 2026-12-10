@@ -17,18 +17,20 @@ class KnowledgeBase:
     def __init__(self) -> None:
         self._root = RootKnowledge()
         self._lock = threading.Lock()
-        self._listeners: list[Callable[[], None]] = []
+        self._listeners: list[Callable[[events.IndexChange], None]] = []
 
-    def subscribe(self, listener: Callable[[], None]) -> None:
-        """Call listener(), outside the lock, after the root's records change or a full pass ends."""
+    def subscribe(self, listener: Callable[[events.IndexChange], None]) -> None:
+        """Tell listener, outside the lock, what happened after the root's records change or a full pass ends."""
         self._listeners.append(listener)
 
     def handle(self, command: commands.KnowledgeCommand) -> list[events.KnowledgeEvent]:
         with self._lock:
+            discovering = not self._root.full_pass_ended
             outcomes = self._root.handle(command)
-        if any(events.notifies_listeners(event) for event in outcomes):
+        change = events.index_change(command, outcomes, discovering)
+        if change is not None:
             for listener in self._listeners:
-                listener()
+                listener(change)
         return outcomes
 
     def paths(self, prefix: str = "") -> list[str]:

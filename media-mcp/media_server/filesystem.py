@@ -243,6 +243,8 @@ class MediaFileService:
         Every directory listed, or found excluded by a marker, is reported once as DirectoryMetadata (the root as ""), with the
         modification time read before it was listed.
 
+        Subdirectories are visited in ascending path order, each with everything below it before the next.
+
         A non-empty start limits the walk to that relative directory's subtree. A start that is missing, not a
         directory, or inside an excluded subtree yields no records and no diagnostics: nothing below it is eligible.
         """
@@ -290,7 +292,8 @@ class MediaFileService:
                     yield DirectoryMetadata(path, modified_at_ns, False)
                     yield from files
                     yield from diagnostics
-                    for subdirectory in subdirectories:
+                    # Pushed in descending order, so the lowest is popped first; the "/" orders them as the file paths below them.
+                    for subdirectory in sorted(subdirectories, key=lambda item: f"{item}/", reverse=True):
                         pending.append((directory / subdirectory.rsplit("/", 1)[-1], subdirectory))
                         yield None
                     yield None

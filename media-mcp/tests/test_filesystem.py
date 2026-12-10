@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -329,6 +330,28 @@ def test_read_only_index_traversal_and_ancestor_eligibility(
     assert not any(isinstance(item, MediaIndexDiagnostic) for item in observations)
     assert service.index_file_info("excluded/nested/secret") is None
     assert not (tmp_path / "catalog").exists()
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_walk_visits_folders_in_path_order(
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, descending: bool
+) -> None:
+    root = tmp_path / "media"
+    expected = ["2006/11/x", "2006/12/event/x", "2007/01/x", "2017/09/x", "a b/x", "a/x"]
+    for relative in expected:
+        (root / relative).parent.mkdir(parents=True)
+        (root / relative).write_bytes(b"x")
+    original_scandir = filesystem.os.scandir
+
+    @contextmanager
+    def scandir(path: Path):
+        with original_scandir(path) as entries:
+            yield iter(sorted(entries, key=lambda entry: entry.name, reverse=descending))
+
+    monkeypatch.setattr(filesystem.os, "scandir", scandir)
+    walked = [item.relative_path for item in service.walk_index() if isinstance(item, FileMetadata)]
+    # The order of the index's file paths, where "a b/" sorts before "a/".
+    assert walked == expected == sorted(expected)
 
 
 @pytest.mark.parametrize("failure", ["link", "permission", "disappearance", "reparse"])

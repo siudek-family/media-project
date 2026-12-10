@@ -16,7 +16,7 @@ from media_server import telemetry
 from media_server.errors import MediaAccessError
 from media_server.exiftool import ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
-from media_server.knowledge import KnowledgeBase
+from media_server.knowledge import KnowledgeBase, events
 from media_server.media_index import FileMetadata
 from media_server.normalization import (
     Candidate,
@@ -122,8 +122,8 @@ class _Stopped(Exception):
     """Raised from a lookup when the worker is stopping, to abandon a long walk."""
 
 
-class _Superseded(Exception):
-    """Raised from a lookup when the index changed during the walk; a new walk starts after the changes settle."""
+class _Abandoned(Exception):
+    """Raised from a lookup when a change superseded the walk; a new walk starts after the changes settle."""
 
 
 @dataclass(frozen=True)
@@ -132,14 +132,23 @@ class _Quiet:
 
 
 @dataclass(frozen=True)
-class _Dirty:
-    """Index changes wait for a recomputation: the monotonic times of the first and the latest since the last one started."""
+class _Scheduled:
+    """Changes wait for a recomputation that a running one need not make way for: the monotonic times of the first and the
+    latest since the last one started."""
 
     first: float
     last: float
 
 
-type _Debounce = _Quiet | _Dirty
+@dataclass(frozen=True)
+class _Superseded:
+    """Changes wait that make a running computation pointless: the monotonic times of the first and the latest of them."""
+
+    first: float
+    last: float
+
+
+type _Debounce = _Quiet | _Scheduled | _Superseded
 
 
 @dataclass
@@ -153,8 +162,10 @@ class RootCandidates:
 class CandidateWorker:
     """Recomputes the root's lists on its own thread, after index changes settle, never inside index traversal.
 
-    Nothing is computed until the first full pass in this process has ended, so metadata reads never compete with
-    initial discovery; the end of that pass triggers the first computation.
+    Computing starts as soon as discovery, the first full pass in this process, has found files. A computation that started
+    before discovery ended is provisional: its lists are shown but never count as complete, and files found meanwhile do not
+    abandon it but cause another one. Any other change to the records, and the end of discovery, abandons a running
+    computation; dates already read are cached, so its successor catches up quickly.
     """
 
     def __init__(
@@ -181,16 +192,35 @@ class CandidateWorker:
         if self._thread.ident is not None:
             self._thread.join()
 
-    def notify(self) -> None:
+    def notify(self, change: events.IndexChange) -> None:
         """Index listener: mark the lists for recomputation once changes have been quiet for the debounce time."""
         now = time.monotonic()
         with self._lock:
-            match self._debounce:
-                case _Quiet():
-                    self._debounce = _Dirty(now, now)
-                case _Dirty(first, _):
-                    self._debounce = _Dirty(first, now)
+            match change:
+                case events.FilesDiscovered() | events.StatusChanged():
+                    self._debounce = self._after_scheduling(now)
+                case events.ContentChanged() | events.DiscoveryEnded():
+                    self._debounce = self._after_superseding(now)
         self._wake.set()
+
+    def _after_scheduling(self, now: float) -> _Debounce:
+        match self._debounce:
+            case _Quiet():
+                return _Scheduled(now, now)
+            case _Scheduled(first, _):
+                return _Scheduled(first, now)
+            case _Superseded():
+                # Continuous discovery must not delay the restart after a rename.
+                return self._debounce
+
+    def _after_superseding(self, now: float) -> _Debounce:
+        match self._debounce:
+            case _Quiet() | _Scheduled():
+                # Not the time of the first scheduling change: that may be long past, and the restart would not wait for a
+                # series of renames to settle.
+                return _Superseded(now, now)
+            case _Superseded(first, _):
+                return _Superseded(first, now)
 
     def _due(self) -> float | None:
         """None when a recomputation is due now (and no longer pending), otherwise the seconds to wait."""
@@ -199,7 +229,7 @@ class CandidateWorker:
             match self._debounce:
                 case _Quiet():
                     return threading.TIMEOUT_MAX
-                case _Dirty(first, last):
+                case _Scheduled(first, last) | _Superseded(first, last):
                     deadline = min(last + self.debounce_seconds, first + self.debounce_cap_seconds)
                     if deadline > now:
                         return deadline - now
@@ -216,15 +246,15 @@ class CandidateWorker:
                 self._wake.wait(wait)
 
     def _compute(self) -> None:
-        if not self.view.full_pass_ended():
-            return
         with telemetry.span("rename_candidates.compute") as span:
             span.set_attribute("media.rename_candidates.outcome", self._compute_lists())
 
-    def _compute_lists(self) -> Literal["ready", "unavailable", "abandoned"]:
+    def _compute_lists(self) -> Literal["ready", "partial", "unavailable", "abandoned"]:
         with self._lock:
             current = self._result
-            current.state = "computing"
+            current.state, current.error = "computing", None
+        # Read before the paths: if discovery ends in between, the computation is taken for provisional, never for complete.
+        provisional = not self.view.full_pass_ended()
         revision, paths = self.view.snapshot_paths()
         fixes: CandidateLists | None = None
 
@@ -232,8 +262,8 @@ class CandidateWorker:
             if self._stop.is_set():
                 raise _Stopped
             with self._lock:
-                if isinstance(self._debounce, _Dirty):
-                    raise _Superseded
+                if isinstance(self._debounce, _Superseded):
+                    raise _Abandoned
             records = {item.relative_path: record for item in batch if (record := self.view.record(item.relative_path)) is not None}
             return self.dates.lookup(batch, records)
 
@@ -248,8 +278,8 @@ class CandidateWorker:
             folders: FolderNames = {}
             fixes = find_format_fixes(paths, folders=folders)
             lists = build_lists(paths, lookup, progress=progress, fixes=fixes, folders=folders)
-        except _Stopped, _Superseded:
-            # Abandoned: the published lists stay until the next computation, which a superseded walk has pending.
+        except _Stopped, _Abandoned:
+            # The published lists stay until the next computation, which a superseded walk has pending.
             return "abandoned"
         except ExiftoolUnavailable as error:
             logger.warning("Rename candidates are unavailable: %s", error)
@@ -258,6 +288,12 @@ class CandidateWorker:
             logger.exception("Rename candidates failed")
             result = RootCandidates("unavailable", None, fixes, "Computing rename candidates failed; see server logs.")
         else:
+            if provisional:
+                # Still "computing" and without a revision, so the next computation keeps showing its progress. The cache is
+                # not purged: it may hold dates of files that discovery has not reached.
+                with self._lock:
+                    current.lists = lists
+                return "partial"
             self.dates.purge(set(paths))
             result = RootCandidates("ready", revision, lists)
             logger.info("Rename candidates computed for %d files at index revision %d", len(paths), revision)
@@ -270,18 +306,18 @@ class CandidateWorker:
         status = self.view.status()
         with self._lock:
             result = self._result
-            lists = result.lists
-            pending = isinstance(self._debounce, _Dirty)
+            # Taken together: the worker changes them in place.
+            result_state, computed, lists, error = result.state, result.computed_revision, result.lists, result.error
+            pending = not isinstance(self._debounce, _Quiet)
         if lists is not None:
             lists = self._indexed_only(lists)
-        computed = result.computed_revision
         state = status["state"]
         verified = isinstance(state, dict) and state["name"] in ("ready", "reconciling")
         return {
-            "state": result.state,
+            "state": result_state,
             "index_revision": status["revision"],
             "computed_revision": computed,
-            "current": result.state == "ready" and verified and not pending and computed == status["revision"],
+            "current": result_state == "ready" and verified and not pending and computed == status["revision"],
             "verified": verified,
             "rename_candidates": [asdict(item) for item in lists.rename_candidates] if lists else [],
             "rename_candidates_truncated": lists.rename_candidates_truncated if lists else False,
@@ -290,7 +326,7 @@ class CandidateWorker:
             "format_fixes": [asdict(item) for item in lists.format_fixes] if lists else [],
             "format_fixes_truncated": lists.format_fixes_truncated if lists else False,
             "format_fixes_total": lists.format_fixes_total if lists else 0,
-            "error": result.error,
+            "error": error,
         }
 
     def _indexed_only(self, lists: CandidateLists) -> CandidateLists:
