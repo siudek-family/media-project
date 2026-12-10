@@ -34,6 +34,10 @@ Lists from a computation that started before the first full pass ended SHALL NOT
 - **WHEN** a provisional computation has finished and the next one is still reading capture dates
 - **THEN** responses show the entries found so far by the next one, without waiting for it to finish
 
+#### Scenario: Discovery fails
+- **WHEN** indexing stops because of an internal failure during the first full pass
+- **THEN** the lists of the files found so far are finished and no longer reported as `computing`, and the response states that they are neither verified nor current
+
 #### Scenario: First complete lists
 - **WHEN** the first full pass has succeeded and a computation that started after it finishes with no further index changes
 - **THEN** the response reports the state `ready`, the revision the lists were computed from, and that they are current

@@ -42,7 +42,7 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
         raise MediaConfigurationError("Media index configuration is not loaded.")
     coordinator = MediaFilesystemCoordinator(service, service.index_configuration)
     exiftool = ExiftoolClient()
-    # Subscribed to the knowledge before indexing starts, so the end of the first full pass triggers the first computation.
+    # Subscribed to the knowledge before indexing starts, so the first files it finds trigger the first computation.
     reader = CaptureDateReader(service, exiftool, service.timezone, service.local_time_cameras)
     candidates = CandidateWorker(coordinator.view, reader)
     try:
@@ -230,7 +230,8 @@ def get_rename_candidates() -> str:
     (format_fixes, with format_fixes_total counting all of them).
 
     Read-only: nothing is renamed; use rename_media_file to apply a proposal or format fix. Lists are current only when
-    `current` is true; they are computed after the first successful index pass.
+    `current` is true. While the index state is scanning they cover the files found so far and keep growing; their
+    entries can already be applied.
     """
     if rename_candidates is None:
         raise MediaConfigurationError("Rename candidates are not running.")
