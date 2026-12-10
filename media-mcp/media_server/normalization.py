@@ -28,6 +28,9 @@ _RESERVED_PATH = re.compile(r"\d{4}/[^/]+|\d{4}/(?:0[1-9]|1[0-2])/[^/]+/[^/]+/.+
 _DATE_PREFIX = re.compile(r"(\d{8})-(\d{6})(?:-\d+)?\.")
 _DATE_VALUE = re.compile(r"(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})?")
 _WHITESPACE = re.compile(r"\s+")
+_DATE_SEPARATORS = "_-"
+# Day, separators, the digits right after them and the rest of a stem.
+_LEADING_DAY = re.compile(r"([0-9]{8})([_-]*)([0-9]*)(.*)", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
 
@@ -214,26 +217,63 @@ def repair_mojibake(text: str) -> str:
     return repaired
 
 
+def _repaired_stem(stem: str) -> str:
+    """Repaired, NFC and trimmed, with the whitespace inside still in place."""
+    return unicodedata.normalize("NFC", repair_mojibake(stem)).strip()
+
+
 def normalized_stem(stem: str) -> str:
     """Repaired, NFC, trimmed, with every run of whitespace replaced by one underscore (design D2)."""
-    text = unicodedata.normalize("NFC", repair_mojibake(stem)).strip()
-    return _WHITESPACE.sub("_", text)
+    return _WHITESPACE.sub("_", _repaired_stem(stem))
+
+
+def without_matching_date(stem: str, moment: datetime) -> str:
+    """A repaired stem without the leading day, and the full time after it, that only repeat `moment`; possibly empty.
+
+    `20061020_DSCN1111` becomes `DSCN1111`, and so does `20061020_201154_DSCN1111` at 20:11:54. Only `_` and `-` separate
+    the date from the rest. The stem is kept when its day differs, when six digits after the day are another time, so the
+    difference stays visible, and when the day starts a range such as `20061020-21`. Repeated until nothing matches.
+    A space next to the date keeps the stem, unless the stem is nothing but the day and the full time: `20061020 201154`.
+    """
+    day, clock = f"{moment:%Y%m%d}", f"{moment:%H%M%S}"
+    if _WHITESPACE.sub("_", stem) == f"{day}_{clock}":
+        return ""
+    while (match := _LEADING_DAY.fullmatch(stem)) is not None and match.group(1) == day:
+        separators, digits, rest = match.group(2, 3, 4)
+        if not separators and (digits or rest):
+            return stem
+        if not digits and rest[:1].isspace():
+            return stem
+        if len(digits) == 6:
+            if digits != clock or (rest and rest[0] not in _DATE_SEPARATORS):
+                return stem
+            remainder = rest.lstrip(_DATE_SEPARATORS)
+            if remainder[:1].isspace():
+                return stem
+            stem = remainder
+        elif "-" in separators and digits and digits != day:
+            return stem
+        else:
+            stem = digits + rest
+    return stem
 
 
 def normalized_name(name: str, moment: datetime, taken: set[str]) -> str | None:
     """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
 
-    A stem that is just the same date written as `yyyyMMdd_HHmmss` is left out when the name has an extension:
-    `20261202_230315.JPG` becomes `20261202-230315.jpg`. Without an extension the stem stays, since a bare prefix would
-    not be a prefixed name. `taken` holds case-folded names of the other files in the folder. None when the stem is
-    empty after normalization.
+    A leading date in the stem that only repeats the name date is left out (`without_matching_date`). When nothing else
+    remains, the name has no stem: `20261202_230315.JPG` becomes `20261202-230315.jpg`. Without an extension such a stem
+    stays, since a bare prefix would not be a prefixed name. `taken` holds case-folded names of the other files in the
+    folder. None when the stem is empty after normalization.
     """
     suffix = PurePosixPath(name).suffix
-    stem = normalized_stem(name[: len(name) - len(suffix)])
+    stem = _repaired_stem(name[: len(name) - len(suffix)])
     if not stem:
         return None
     prefix = f"{moment:%Y%m%d-%H%M%S}"
-    rest = suffix.lower() if suffix and stem == f"{moment:%Y%m%d_%H%M%S}" else f".{stem}{suffix.lower()}"
+    # Before whitespace becomes `_`, since a space does not separate a date from the rest of the name.
+    remainder = without_matching_date(stem, moment)
+    rest = suffix.lower() if suffix and not remainder else f".{_WHITESPACE.sub('_', remainder or stem)}{suffix.lower()}"
     proposal, counter = f"{prefix}{rest}", 0
     while proposal.casefold() in taken:
         counter += 1
