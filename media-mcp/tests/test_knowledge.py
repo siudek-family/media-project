@@ -8,38 +8,17 @@ import pytest
 
 from media_server.knowledge import (
     ERROR_LIMIT,
-    AcknowledgeMutation,
     Degraded,
-    DirectoriesObserved,
-    DirectoriesObservedAbsent,
     DirectoryKnowledge,
-    DirectoryListed,
-    DirectoryUnobservable,
     Error,
-    FilesObserved,
-    ForgetProtections,
     KnowledgeBase,
-    KnowledgeMessage,
-    LightPassEnded,
-    LightPassOpened,
-    LightPassStarted,
-    MutationNotIndexed,
-    PassCancelled,
-    PassCompleted,
-    PassFailed,
-    PassIncomplete,
-    PassOpened,
-    PassStarted,
-    PathsObservedAbsent,
     Ready,
-    ReconciliationNeeded,
     Reconciling,
     RootKnowledge,
     RootState,
     Scanning,
-    SubtreeWalked,
-    UnknownDirectoriesFound,
-    WorkerFailed,
+    commands,
+    events,
 )
 from media_server.media_index import DirectoryListing, DirectoryMetadata, ExcludedDirectory, FileMetadata, MediaIndexDiagnostic
 from media_server.media_kinds import extension_of, kind_of
@@ -53,23 +32,23 @@ def diagnostic(code: str, path: str = ".") -> MediaIndexDiagnostic:
     return MediaIndexDiagnostic(path, code, f"Simulated {code}.")
 
 
-def observed(*records: FileMetadata, as_of: int = 0) -> FilesObserved:
-    return FilesObserved(records, as_of)
+def observed(*records: FileMetadata, as_of: int = 0) -> commands.ReportFilesObserved:
+    return commands.ReportFilesObserved(records, as_of)
 
 
-def absent(*paths: str, as_of: int = 0) -> PathsObservedAbsent:
-    return PathsObservedAbsent(paths, as_of)
+def absent(*paths: str, as_of: int = 0) -> commands.ReportPathsObservedAbsent:
+    return commands.ReportPathsObservedAbsent(paths, as_of)
 
 
-def directories(*paths: str, time: int = 1, excluded: tuple[str, ...] = ()) -> DirectoriesObserved:
-    return DirectoriesObserved(tuple(DirectoryMetadata(path, time, path in excluded) for path in paths), 0)
+def directories(*paths: str, time: int = 1, excluded: tuple[str, ...] = ()) -> commands.ReportDirectoriesObserved:
+    return commands.ReportDirectoriesObserved(tuple(DirectoryMetadata(path, time, path in excluded) for path in paths), 0)
 
 
 def listing(path: str, *files: FileMetadata, subdirectories: tuple[str, ...] = (), time: int = 2, failed: bool = False) -> DirectoryListing:
     return DirectoryListing(path, time, files, subdirectories, (diagnostic("incomplete", path),) if failed else ())
 
 
-def given(*messages: KnowledgeMessage) -> RootKnowledge:
+def given(*messages: commands.KnowledgeCommand) -> RootKnowledge:
     knowledge = RootKnowledge()
     for message in messages:
         knowledge.handle(message)
@@ -78,15 +57,15 @@ def given(*messages: KnowledgeMessage) -> RootKnowledge:
 
 def start(knowledge: RootKnowledge) -> int:
     """When a full pass starts: the token its observations carry."""
-    events = knowledge.handle(PassStarted())
-    assert isinstance(events[0], PassOpened)
-    return events[0].as_of
+    outcomes = knowledge.handle(commands.ReportPassStarted())
+    assert isinstance(outcomes[0], events.PassOpened)
+    return outcomes[0].as_of
 
 
 def start_light(knowledge: RootKnowledge) -> int:
-    events = knowledge.handle(LightPassStarted())
-    assert isinstance(events[0], LightPassOpened)
-    return events[0].as_of
+    outcomes = knowledge.handle(commands.ReportLightPassStarted())
+    assert isinstance(outcomes[0], events.LightPassOpened)
+    return outcomes[0].as_of
 
 
 def summary(knowledge: RootKnowledge) -> tuple[object, ...]:
@@ -110,7 +89,7 @@ def test_revision_changes_only_with_content() -> None:
     assert knowledge.revision == 1
     knowledge.handle(observed(metadata("a", 2)))
     assert knowledge.revision == 2
-    knowledge.handle(AcknowledgeMutation("a", "b", metadata("b")))
+    knowledge.handle(commands.AcknowledgeMutation("a", "b", metadata("b")))
     assert knowledge.revision == 3
     assert knowledge.paths() == ["b"]
 
@@ -135,8 +114,8 @@ def test_extension_totals_follow_add_resize_rename_and_removal() -> None:
     assert extension_counts(base) == {".jpg": (2, 30)}
     base.handle(observed(metadata("two.jpg", 25)))
     assert extension_counts(base) == {".jpg": (2, 35)}
-    base.handle(AcknowledgeMutation("two.jpg", "two.mp4", metadata("two.mp4", 25)))
-    base.handle(ForgetProtections())
+    base.handle(commands.AcknowledgeMutation("two.jpg", "two.mp4", metadata("two.mp4", 25)))
+    base.handle(commands.ForgetProtections())
     assert extension_counts(base) == {".jpg": (1, 10), ".mp4": (1, 25)}
     base.handle(absent("a/one.JPG"))
     assert extension_counts(base) == {".mp4": (1, 25)}
@@ -182,7 +161,7 @@ def test_stats_match_recomputation_after_random_changes() -> None:
 def test_observation_older_than_a_mutation_is_ignored() -> None:
     knowledge = given(observed(metadata("source"), metadata("destination", 7)))
     as_of = start(knowledge)
-    knowledge.handle(AcknowledgeMutation("source", "destination", metadata("destination")))
+    knowledge.handle(commands.AcknowledgeMutation("source", "destination", metadata("destination")))
     # The pass saw the old state before the mutation: neither its records nor its absences may undo the mutation.
     assert knowledge.handle(observed(metadata("source"), metadata("destination", 7), as_of=as_of)) == []
     assert knowledge.handle(absent("destination", as_of=as_of)) == []
@@ -197,12 +176,12 @@ def test_observation_older_than_a_mutation_is_ignored() -> None:
 def test_absences_and_completion_are_ignored_after_a_newer_mutation_failure() -> None:
     knowledge = given(observed(metadata("kept")), directories("", "gone"))
     as_of = start(knowledge)
-    events = knowledge.handle(MutationNotIndexed("source", "destination", diagnostic("mutation_failed", "destination")))
-    assert ReconciliationNeeded() in events
+    outcomes = knowledge.handle(commands.ReportMutationNotIndexed("source", "destination", diagnostic("mutation_failed", "destination")))
+    assert events.ReconciliationNeeded() in outcomes
     assert knowledge.handle(absent("kept", as_of=as_of)) == []
-    assert knowledge.handle(DirectoriesObservedAbsent(("gone",), as_of)) == []
-    assert knowledge.handle(PassIncomplete(as_of, (diagnostic("access_denied"),), "t1")) == []
-    assert knowledge.handle(PassCompleted(as_of, "ignored")) == []
+    assert knowledge.handle(commands.ReportDirectoriesObservedAbsent(("gone",), as_of)) == []
+    assert knowledge.handle(commands.ReportPassIncomplete(as_of, (diagnostic("access_denied"),), "t1")) == []
+    assert knowledge.handle(commands.ReportPassCompleted(as_of, "ignored")) == []
     assert knowledge.paths() == ["kept"]
     assert "gone" in knowledge.directories
     assert summary(knowledge) == ({"name": "error"}, ["mutation_failed"])
@@ -210,17 +189,17 @@ def test_absences_and_completion_are_ignored_after_a_newer_mutation_failure() ->
     # The retry pass starts after the failure, so it may complete and clears the failure.
     retry = start(knowledge)
     knowledge.handle(absent("kept", as_of=retry))
-    knowledge.handle(PassCompleted(retry, "recovered"))
+    knowledge.handle(commands.ReportPassCompleted(retry, "recovered"))
     assert (knowledge.paths(), knowledge.state, knowledge.mutation_failure) == ([], Ready("recovered", "recovered"), 0)
 
 
 def test_protections_are_dropped_when_the_pass_ends() -> None:
     knowledge = given(observed(metadata("source")))
     as_of = start(knowledge)
-    knowledge.handle(AcknowledgeMutation("source", "destination", metadata("destination")))
-    knowledge.handle(ForgetProtections())
+    knowledge.handle(commands.AcknowledgeMutation("source", "destination", metadata("destination")))
+    knowledge.handle(commands.ForgetProtections())
     assert knowledge.protections == {}
-    assert knowledge.handle(ForgetProtections()) == []
+    assert knowledge.handle(commands.ForgetProtections()) == []
     knowledge.handle(observed(metadata("source"), as_of=as_of))
     assert knowledge.paths() == ["destination", "source"]
 
@@ -237,13 +216,13 @@ def test_full_pass_records_directories_and_forgets_unseen_ones_only_when_complet
         "x": DirectoryKnowledge(1, True),
     }
     as_of = start(knowledge)
-    knowledge.handle(DirectoriesObserved((DirectoryMetadata("a", 5, False),), as_of))
-    knowledge.handle(PassIncomplete(as_of, (diagnostic("access_denied", "a/b"),), "t1"))
+    knowledge.handle(commands.ReportDirectoriesObserved((DirectoryMetadata("a", 5, False),), as_of))
+    knowledge.handle(commands.ReportPassIncomplete(as_of, (diagnostic("access_denied", "a/b"),), "t1"))
     assert sorted(knowledge.directories) == ["", "a", "a/b", "x"]
     assert knowledge.directories["a"] == DirectoryKnowledge(5, False)
     as_of = start(knowledge)
-    knowledge.handle(DirectoriesObservedAbsent(("a/b", "x", "never-known"), as_of))
-    knowledge.handle(PassCompleted(as_of, "t2"))
+    knowledge.handle(commands.ReportDirectoriesObservedAbsent(("a/b", "x", "never-known"), as_of))
+    knowledge.handle(commands.ReportPassCompleted(as_of, "t2"))
     assert sorted(knowledge.directories) == ["", "a"]
 
 
@@ -257,23 +236,25 @@ def light_given(*records: FileMetadata) -> RootKnowledge:
         parts = record.relative_path.split("/")[:-1]
         known.update("/".join(parts[: index + 1]) for index in range(len(parts)))
     knowledge = given(observed(*records), directories(*known))
-    knowledge.handle(PassCompleted(0, "full"))
+    knowledge.handle(commands.ReportPassCompleted(0, "full"))
     return knowledge
 
 
 def test_light_listing_learns_a_new_file_and_forgets_a_missing_one() -> None:
     knowledge = light_given(metadata("a/old.jpg"), metadata("a/kept.jpg"), metadata("a/b/deep.jpg"))
     as_of = start_light(knowledge)
-    events = knowledge.handle(DirectoryListed(listing("a", metadata("a/kept.jpg"), metadata("a/new.jpg"), subdirectories=("a/b",)), as_of))
+    outcomes = knowledge.handle(
+        commands.ReportDirectoryListed(listing("a", metadata("a/kept.jpg"), metadata("a/new.jpg"), subdirectories=("a/b",)), as_of)
+    )
     assert knowledge.paths() == ["a/b/deep.jpg", "a/kept.jpg", "a/new.jpg"]
     assert knowledge.directories["a"] == DirectoryKnowledge(2, False)
-    assert not any(isinstance(event, UnknownDirectoriesFound) for event in events)
+    assert not any(isinstance(event, events.UnknownDirectoriesFound) for event in outcomes)
 
 
 def test_light_listing_forgets_a_missing_subdirectory_with_its_subtree() -> None:
     knowledge = light_given(metadata("a/b/one.jpg"), metadata("a/b/c/two.jpg"), metadata("a/bc/other.jpg"))
     as_of = start_light(knowledge)
-    knowledge.handle(DirectoryListed(listing("a", subdirectories=("a/bc",)), as_of))
+    knowledge.handle(commands.ReportDirectoryListed(listing("a", subdirectories=("a/bc",)), as_of))
     assert knowledge.paths() == ["a/bc/other.jpg"]
     assert sorted(knowledge.directories) == ["", "a", "a/bc"]
 
@@ -281,18 +262,18 @@ def test_light_listing_forgets_a_missing_subdirectory_with_its_subtree() -> None
 def test_light_listing_reports_unknown_subdirectories() -> None:
     knowledge = light_given(metadata("a/one.jpg"))
     as_of = start_light(knowledge)
-    events = knowledge.handle(DirectoryListed(listing("", subdirectories=("a", "moved")), as_of))
-    assert UnknownDirectoriesFound(("moved",)) in events
+    outcomes = knowledge.handle(commands.ReportDirectoryListed(listing("", subdirectories=("a", "moved")), as_of))
+    assert events.UnknownDirectoriesFound(("moved",)) in outcomes
     assert knowledge.paths() == ["a/one.jpg"]
 
 
 def test_subtree_walk_forgets_unseen_paths_only_when_complete() -> None:
     knowledge = light_given(metadata("s/stale.jpg"), metadata("s/kept.jpg"), metadata("s/t/gone.jpg"))
     as_of = start_light(knowledge)
-    incomplete = SubtreeWalked("s", frozenset({"s/kept.jpg"}), frozenset({"s"}), (diagnostic("incomplete", "s/t"),), as_of)
+    incomplete = commands.ReportSubtreeWalked("s", frozenset({"s/kept.jpg"}), frozenset({"s"}), (diagnostic("incomplete", "s/t"),), as_of)
     knowledge.handle(incomplete)
     assert knowledge.paths() == ["s/kept.jpg", "s/stale.jpg", "s/t/gone.jpg"]
-    knowledge.handle(SubtreeWalked("s", frozenset({"s/kept.jpg"}), frozenset({"s"}), (), as_of))
+    knowledge.handle(commands.ReportSubtreeWalked("s", frozenset({"s/kept.jpg"}), frozenset({"s"}), (), as_of))
     assert knowledge.paths() == ["s/kept.jpg"]
     assert sorted(knowledge.directories) == ["", "s"]
 
@@ -300,13 +281,13 @@ def test_subtree_walk_forgets_unseen_paths_only_when_complete() -> None:
 def test_marker_forgets_the_subtree_and_marks_the_directory_excluded() -> None:
     knowledge = light_given(metadata("a/one.jpg"), metadata("a/b/two.jpg"), metadata("c.jpg"))
     as_of = start_light(knowledge)
-    knowledge.handle(DirectoryListed(ExcludedDirectory("a", 7), as_of))
+    knowledge.handle(commands.ReportDirectoryListed(ExcludedDirectory("a", 7), as_of))
     assert knowledge.paths() == ["c.jpg"]
     assert knowledge.directories["a"] == DirectoryKnowledge(7, True)
     assert "a/b" not in knowledge.directories
     # The marker is removed later: the directory is listed again and its subdirectories are found anew.
-    events = knowledge.handle(DirectoryListed(listing("a", metadata("a/one.jpg"), subdirectories=("a/b",), time=8), as_of))
-    assert UnknownDirectoriesFound(("a/b",)) in events
+    outcomes = knowledge.handle(commands.ReportDirectoryListed(listing("a", metadata("a/one.jpg"), subdirectories=("a/b",), time=8), as_of))
+    assert events.UnknownDirectoriesFound(("a/b",)) in outcomes
     assert knowledge.directories["a"] == DirectoryKnowledge(8, False)
     assert knowledge.paths() == ["a/one.jpg", "c.jpg"]
 
@@ -314,28 +295,30 @@ def test_marker_forgets_the_subtree_and_marks_the_directory_excluded() -> None:
 def test_incomplete_listing_keeps_what_it_saw_and_forgets_nothing() -> None:
     knowledge = light_given(metadata("a/old.jpg"), metadata("a/b/deep.jpg"))
     as_of = start_light(knowledge)
-    events = knowledge.handle(DirectoryListed(listing("a", metadata("a/new.jpg"), subdirectories=("a/c",), failed=True), as_of))
+    outcomes = knowledge.handle(
+        commands.ReportDirectoryListed(listing("a", metadata("a/new.jpg"), subdirectories=("a/c",), failed=True), as_of)
+    )
     assert knowledge.paths() == ["a/b/deep.jpg", "a/new.jpg", "a/old.jpg"]
     assert knowledge.directories["a"] == DirectoryKnowledge(1, False)
-    assert UnknownDirectoriesFound(("a/c",)) in events
-    assert ReconciliationNeeded() in events
+    assert events.UnknownDirectoriesFound(("a/c",)) in outcomes
+    assert events.ReconciliationNeeded() in outcomes
 
 
 def test_light_listing_leaves_paths_protected_by_a_newer_mutation() -> None:
     knowledge = light_given(metadata("a/source.jpg"))
     as_of = start_light(knowledge)
-    knowledge.handle(AcknowledgeMutation("a/source.jpg", "a/destination.jpg", metadata("a/destination.jpg")))
+    knowledge.handle(commands.AcknowledgeMutation("a/source.jpg", "a/destination.jpg", metadata("a/destination.jpg")))
     # The listing was taken before the rename: it still shows the source and not the destination.
-    knowledge.handle(DirectoryListed(listing("a", metadata("a/source.jpg")), as_of))
+    knowledge.handle(commands.ReportDirectoryListed(listing("a", metadata("a/source.jpg")), as_of))
     assert knowledge.paths() == ["a/destination.jpg"]
 
 
 def test_light_pass_moves_only_the_listing_time() -> None:
     knowledge = light_given(metadata("a.jpg"))
     as_of = start_light(knowledge)
-    knowledge.handle(LightPassEnded(as_of, "light"))
+    knowledge.handle(commands.ReportLightPassEnded(as_of, "light"))
     assert knowledge.state == Ready("full", "light")
-    knowledge.handle(PassStarted())
+    knowledge.handle(commands.ReportPassStarted())
     assert knowledge.state == Reconciling("full", "light")
 
 
@@ -345,36 +328,36 @@ def test_light_pass_moves_only_the_listing_time() -> None:
 def test_light_failure_in_ready_is_reported_and_requests_a_full_pass() -> None:
     knowledge = light_given(metadata("a/one.jpg"))
     as_of = start_light(knowledge)
-    events = knowledge.handle(DirectoryUnobservable(diagnostic("unobservable", "a"), as_of))
-    assert ReconciliationNeeded() in events
+    outcomes = knowledge.handle(commands.ReportDirectoryUnobservable(diagnostic("unobservable", "a"), as_of))
+    assert events.ReconciliationNeeded() in outcomes
     assert summary(knowledge)[1] == []  # Visible once the light pass ends.
-    knowledge.handle(LightPassEnded(as_of, "light"))
+    knowledge.handle(commands.ReportLightPassEnded(as_of, "light"))
     assert summary(knowledge) == ({"name": "ready", "verified_at": "full", "lists_checked_at": "light"}, ["unobservable"])
     assert knowledge.paths() == ["a/one.jpg"]
 
 
 def test_light_failure_in_degraded_waits_for_the_full_pass_interval() -> None:
-    knowledge = given(directories(""), PassIncomplete(0, (diagnostic("access_denied", "x"),), "full"))
+    knowledge = given(directories(""), commands.ReportPassIncomplete(0, (diagnostic("access_denied", "x"),), "full"))
     as_of = start_light(knowledge)
-    events = knowledge.handle(DirectoryUnobservable(diagnostic("unobservable", "a"), as_of))
-    assert ReconciliationNeeded() not in events
-    knowledge.handle(LightPassEnded(as_of, "light"))
+    outcomes = knowledge.handle(commands.ReportDirectoryUnobservable(diagnostic("unobservable", "a"), as_of))
+    assert events.ReconciliationNeeded() not in outcomes
+    knowledge.handle(commands.ReportLightPassEnded(as_of, "light"))
     assert summary(knowledge) == ({"name": "degraded", "lists_checked_at": "light"}, ["access_denied", "unobservable"])
 
 
 def test_light_errors_are_replaced_by_the_next_light_pass_and_cleared_by_a_full_pass() -> None:
     knowledge = light_given(metadata("a/one.jpg"))
     as_of = start_light(knowledge)
-    knowledge.handle(DirectoryUnobservable(diagnostic("unobservable", "a"), as_of))
-    knowledge.handle(LightPassEnded(as_of, "light1"))
+    knowledge.handle(commands.ReportDirectoryUnobservable(diagnostic("unobservable", "a"), as_of))
+    knowledge.handle(commands.ReportLightPassEnded(as_of, "light1"))
     as_of = start_light(knowledge)
-    knowledge.handle(LightPassEnded(as_of, "light2"))
+    knowledge.handle(commands.ReportLightPassEnded(as_of, "light2"))
     assert summary(knowledge)[1] == []
     as_of = start_light(knowledge)
-    knowledge.handle(DirectoryUnobservable(diagnostic("unobservable", "a"), as_of))
-    knowledge.handle(LightPassEnded(as_of, "light3"))
+    knowledge.handle(commands.ReportDirectoryUnobservable(diagnostic("unobservable", "a"), as_of))
+    knowledge.handle(commands.ReportLightPassEnded(as_of, "light3"))
     as_of = start(knowledge)
-    knowledge.handle(PassCompleted(as_of, "full2"))
+    knowledge.handle(commands.ReportPassCompleted(as_of, "full2"))
     assert summary(knowledge) == ({"name": "ready", "verified_at": "full2", "lists_checked_at": "full2"}, [])
 
 
@@ -382,16 +365,18 @@ def test_light_errors_are_replaced_by_the_next_light_pass_and_cleared_by_a_full_
     ("history", "allowed"),
     [
         ((), False),
-        ((PassStarted(),), False),
-        ((PassCompleted(0, "t"),), True),
-        ((PassCompleted(0, "t"), PassStarted()), False),
-        ((PassIncomplete(0, (), "t"),), True),
-        ((PassCancelled(diagnostic("cancelled"), "t"),), True),
-        ((PassFailed(diagnostic("reconciliation_failed")),), False),
-        ((PassCompleted(0, "t"), MutationNotIndexed("a", "b", diagnostic("mutation_failed"))), False),
+        ((commands.ReportPassStarted(),), False),
+        ((commands.ReportPassCompleted(0, "t"),), True),
+        ((commands.ReportPassCompleted(0, "t"), commands.ReportPassStarted()), False),
+        ((commands.ReportPassIncomplete(0, (), "t"),), True),
+        ((commands.ReportPassCancelled(diagnostic("cancelled"), "t"),), True),
+        ((commands.ReportPassFailed(diagnostic("reconciliation_failed")),), False),
+        ((commands.ReportPassCompleted(0, "t"), commands.ReportMutationNotIndexed("a", "b", diagnostic("mutation_failed"))), False),
     ],
 )
-def test_light_passes_run_only_after_a_full_pass_in_ready_or_degraded(history: tuple[KnowledgeMessage, ...], allowed: bool) -> None:
+def test_light_passes_run_only_after_a_full_pass_in_ready_or_degraded(
+    history: tuple[commands.KnowledgeCommand, ...], allowed: bool
+) -> None:
     assert given(*history).light_pass_allowed() is allowed
 
 
@@ -409,52 +394,64 @@ def test_record_accessor_and_status_states() -> None:
     base.handle(observed(metadata("z"), metadata("a")))
     assert base.record("a") == metadata("a")
     assert base.record("missing") is None
-    base.handle(PassFailed(diagnostic("reconciliation_failed")))
-    base.handle(PassStarted())
-    base.handle(PassIncomplete(0, (), "t1"))
+    base.handle(commands.ReportPassFailed(diagnostic("reconciliation_failed")))
+    base.handle(commands.ReportPassStarted())
+    base.handle(commands.ReportPassIncomplete(0, (), "t1"))
     assert base.status()["state"] == {"name": "error"}
     assert base.status()["errors"][0]["code"] == "reconciliation_failed"
-    base.handle(PassCompleted(0, "recovered"))
+    base.handle(commands.ReportPassCompleted(0, "recovered"))
     status = base.status()
     assert (status["state"], status["errors"]) == ({"name": "ready", "verified_at": "recovered", "lists_checked_at": "recovered"}, [])
-    base.handle(PassIncomplete(0, (), "later"))
+    base.handle(commands.ReportPassIncomplete(0, (), "later"))
     assert base.status()["state"] == {"name": "degraded", "lists_checked_at": "later"}
 
 
 def test_successful_pass_followed_by_an_error_has_no_verified_time() -> None:
-    knowledge = given(PassCompleted(0, "first"), PassStarted(), PassFailed(diagnostic("reconciliation_failed", "nested/a")))
+    knowledge = given(
+        commands.ReportPassCompleted(0, "first"),
+        commands.ReportPassStarted(),
+        commands.ReportPassFailed(diagnostic("reconciliation_failed", "nested/a")),
+    )
     state, codes = summary(knowledge)
     assert state == {"name": "error"} and codes == ["reconciliation_failed"]
     assert knowledge.status()["errors"][0]["relative_path"] == "nested/a"
 
 
 def test_reconciliation_keeps_a_verified_root_verified() -> None:
-    knowledge = given(PassStarted())
+    knowledge = given(commands.ReportPassStarted())
     assert knowledge.status()["state"] == {"name": "scanning"}
-    knowledge.handle(PassCompleted(0, "first"))
-    knowledge.handle(PassStarted())
+    knowledge.handle(commands.ReportPassCompleted(0, "first"))
+    knowledge.handle(commands.ReportPassStarted())
     assert knowledge.status()["state"] == {"name": "reconciling", "verified_at": "first", "lists_checked_at": "first"}
-    knowledge.handle(PassCompleted(0, "second"))
+    knowledge.handle(commands.ReportPassCompleted(0, "second"))
     assert knowledge.status()["state"] == {"name": "ready", "verified_at": "second", "lists_checked_at": "second"}
 
 
 def test_reconciling_pass_that_does_not_succeed_drops_verification() -> None:
-    knowledge = given(PassCompleted(0, "first"), PassStarted(), PassIncomplete(0, (diagnostic("access_denied", "nested"),), "second"))
+    knowledge = given(
+        commands.ReportPassCompleted(0, "first"),
+        commands.ReportPassStarted(),
+        commands.ReportPassIncomplete(0, (diagnostic("access_denied", "nested"),), "second"),
+    )
     assert summary(knowledge) == ({"name": "degraded", "lists_checked_at": "second"}, ["access_denied"])
-    knowledge.handle(PassStarted())
+    knowledge.handle(commands.ReportPassStarted())
     assert summary(knowledge) == ({"name": "scanning"}, [])
 
 
 def test_pass_in_error_state_keeps_the_error() -> None:
-    knowledge = given(PassCompleted(0, "first"), MutationNotIndexed("a", "b", diagnostic("mutation_failed", "b")), PassStarted())
+    knowledge = given(
+        commands.ReportPassCompleted(0, "first"),
+        commands.ReportMutationNotIndexed("a", "b", diagnostic("mutation_failed", "b")),
+        commands.ReportPassStarted(),
+    )
     assert summary(knowledge) == ({"name": "error"}, ["mutation_failed"])
 
 
-RUNNING = (PassStarted(),)
-READY = (PassCompleted(0, "v"),)
-RECONCILING = (*READY, PassStarted())
-DEGRADED = (PassIncomplete(0, (diagnostic("access_denied"),), "l"),)
-ERROR = (PassFailed(diagnostic("reconciliation_failed")),)
+RUNNING = (commands.ReportPassStarted(),)
+READY = (commands.ReportPassCompleted(0, "v"),)
+RECONCILING = (*READY, commands.ReportPassStarted())
+DEGRADED = (commands.ReportPassIncomplete(0, (diagnostic("access_denied"),), "l"),)
+ERROR = (commands.ReportPassFailed(diagnostic("reconciliation_failed")),)
 FAILURE = diagnostic("failure")
 
 
@@ -462,36 +459,36 @@ FAILURE = diagnostic("failure")
     ("history", "message", "expected"),
     [
         # Ready(v, l) + PassStarted -> Reconciling(v, l)
-        (READY, PassStarted(), Reconciling("v", "v")),
+        (READY, commands.ReportPassStarted(), Reconciling("v", "v")),
         # any other + PassStarted -> Scanning, except Error, which stays Error
-        ((), PassStarted(), Scanning()),
-        (RECONCILING, PassStarted(), Scanning()),
-        (DEGRADED, PassStarted(), Scanning()),
-        (ERROR, PassStarted(), Error((diagnostic("reconciliation_failed"),))),
+        ((), commands.ReportPassStarted(), Scanning()),
+        (RECONCILING, commands.ReportPassStarted(), Scanning()),
+        (DEGRADED, commands.ReportPassStarted(), Scanning()),
+        (ERROR, commands.ReportPassStarted(), Error((diagnostic("reconciliation_failed"),))),
         # Scanning, Reconciling, Error + PassCompleted(t) -> Ready(t, t)
-        (RUNNING, PassCompleted(0, "t"), Ready("t", "t")),
-        (RECONCILING, PassCompleted(0, "t"), Ready("t", "t")),
-        (ERROR, PassCompleted(0, "t"), Ready("t", "t")),
+        (RUNNING, commands.ReportPassCompleted(0, "t"), Ready("t", "t")),
+        (RECONCILING, commands.ReportPassCompleted(0, "t"), Ready("t", "t")),
+        (ERROR, commands.ReportPassCompleted(0, "t"), Ready("t", "t")),
         # Scanning, Reconciling + PassIncomplete(t) -> Degraded(t)
-        (RUNNING, PassIncomplete(0, (FAILURE,), "t"), Degraded("t", (FAILURE,))),
-        (RECONCILING, PassIncomplete(0, (FAILURE,), "t"), Degraded("t", (FAILURE,))),
+        (RUNNING, commands.ReportPassIncomplete(0, (FAILURE,), "t"), Degraded("t", (FAILURE,))),
+        (RECONCILING, commands.ReportPassIncomplete(0, (FAILURE,), "t"), Degraded("t", (FAILURE,))),
         # Error + PassIncomplete / PassCancelled -> Error with errors appended
-        (ERROR, PassIncomplete(0, (FAILURE,), "t"), Error((diagnostic("reconciliation_failed"), FAILURE))),
-        (ERROR, PassCancelled(FAILURE, "t"), Error((diagnostic("reconciliation_failed"), FAILURE))),
+        (ERROR, commands.ReportPassIncomplete(0, (FAILURE,), "t"), Error((diagnostic("reconciliation_failed"), FAILURE))),
+        (ERROR, commands.ReportPassCancelled(FAILURE, "t"), Error((diagnostic("reconciliation_failed"), FAILURE))),
         # Scanning, Reconciling + PassCancelled(t) -> Degraded(t)
-        (RUNNING, PassCancelled(FAILURE, "t"), Degraded("t", (FAILURE,))),
-        (RECONCILING, PassCancelled(FAILURE, "t"), Degraded("t", (FAILURE,))),
+        (RUNNING, commands.ReportPassCancelled(FAILURE, "t"), Degraded("t", (FAILURE,))),
+        (RECONCILING, commands.ReportPassCancelled(FAILURE, "t"), Degraded("t", (FAILURE,))),
         # Ready(v, l) / Degraded(l) + LightPassEnded(t) -> Ready(v, t) / Degraded(t)
-        (READY, LightPassEnded(0, "t"), Ready("v", "t")),
-        (DEGRADED, LightPassEnded(0, "t"), Degraded("t", (diagnostic("access_denied"),))),
+        (READY, commands.ReportLightPassEnded(0, "t"), Ready("v", "t")),
+        (DEGRADED, commands.ReportLightPassEnded(0, "t"), Degraded("t", (diagnostic("access_denied"),))),
         # any + MutationNotIndexed, PassFailed, WorkerFailed -> Error
-        (READY, MutationNotIndexed("a", "b", FAILURE), Error((FAILURE,))),
-        (RECONCILING, PassFailed(FAILURE), Error((FAILURE,))),
-        (DEGRADED, WorkerFailed(FAILURE), Error((FAILURE,))),
-        (ERROR, WorkerFailed(FAILURE), Error((FAILURE,))),
+        (READY, commands.ReportMutationNotIndexed("a", "b", FAILURE), Error((FAILURE,))),
+        (RECONCILING, commands.ReportPassFailed(FAILURE), Error((FAILURE,))),
+        (DEGRADED, commands.ReportWorkerFailed(FAILURE), Error((FAILURE,))),
+        (ERROR, commands.ReportWorkerFailed(FAILURE), Error((FAILURE,))),
     ],
 )
-def test_state_transition(history: tuple[KnowledgeMessage, ...], message: KnowledgeMessage, expected: RootState) -> None:
+def test_state_transition(history: tuple[commands.KnowledgeCommand, ...], message: commands.KnowledgeCommand, expected: RootState) -> None:
     knowledge = given(*history)
     knowledge.handle(message)
     assert knowledge.state == expected
@@ -499,9 +496,9 @@ def test_state_transition(history: tuple[KnowledgeMessage, ...], message: Knowle
 
 def test_errors_absorbed_by_an_error_state_are_capped() -> None:
     knowledge = given(*ERROR)
-    knowledge.handle(PassIncomplete(0, tuple(diagnostic(f"e{n}") for n in range(150)), "t"))
+    knowledge.handle(commands.ReportPassIncomplete(0, tuple(diagnostic(f"e{n}") for n in range(150)), "t"))
     assert len(knowledge.status()["errors"]) == ERROR_LIMIT
-    knowledge.handle(PassCancelled(diagnostic("cancelled"), "t"))
+    knowledge.handle(commands.ReportPassCancelled(diagnostic("cancelled"), "t"))
     assert len(knowledge.status()["errors"]) == ERROR_LIMIT
 
 
@@ -513,8 +510,8 @@ def _values(value: object) -> list[object]:
     return [value]
 
 
-@pytest.mark.parametrize("history", [(), RUNNING, READY, RECONCILING, DEGRADED, ERROR, (*READY, LightPassEnded(0, "l"))])
-def test_no_status_value_is_null(history: tuple[KnowledgeMessage, ...]) -> None:
+@pytest.mark.parametrize("history", [(), RUNNING, READY, RECONCILING, DEGRADED, ERROR, (*READY, commands.ReportLightPassEnded(0, "l"))])
+def test_no_status_value_is_null(history: tuple[commands.KnowledgeCommand, ...]) -> None:
     base = KnowledgeBase()
     for message in history:
         base.handle(message)
@@ -530,7 +527,7 @@ def test_no_status_value_is_null(history: tuple[KnowledgeMessage, ...]) -> None:
 def test_stats_of_a_verified_root() -> None:
     base = KnowledgeBase()
     base.handle(observed(metadata("a.jpg", 10), metadata("b.jpg", 20), metadata("c.mp4", 100), metadata("d.json", 5)))
-    base.handle(PassCompleted(0, "now"))
+    base.handle(commands.ReportPassCompleted(0, "now"))
     stats = base.stats()
     assert stats == {
         **base.status(),
@@ -597,31 +594,31 @@ def test_directory_queries_list_parents_before_children() -> None:
         ((observed(metadata("a")),), observed(metadata("a")), False),
         ((observed(metadata("a")),), absent("a"), True),
         ((), absent("missing"), False),
-        ((), AcknowledgeMutation("a", "b", metadata("b")), True),
-        ((), PassStarted(), False),
-        (READY, PassStarted(), False),
-        ((), PassCompleted(0, "now"), True),
-        (READY, PassCompleted(0, "again"), True),
-        ((), PassIncomplete(0, (), "t"), True),
-        ((), PassCancelled(diagnostic("cancelled"), "t"), True),
-        ((), PassFailed(diagnostic("reconciliation_failed")), True),
-        ((), WorkerFailed(diagnostic("worker_failed")), True),
-        ((), MutationNotIndexed("a", "b", diagnostic("mutation_failed")), True),
-        (ERROR, PassStarted(), False),
-        (ERROR, PassIncomplete(0, (diagnostic("access_denied"),), "t"), False),
-        (ERROR, PassCancelled(diagnostic("cancelled"), "t"), False),
-        ((AcknowledgeMutation("a", "b", None),), ForgetProtections(), False),
+        ((), commands.AcknowledgeMutation("a", "b", metadata("b")), True),
+        ((), commands.ReportPassStarted(), False),
+        (READY, commands.ReportPassStarted(), False),
+        ((), commands.ReportPassCompleted(0, "now"), True),
+        (READY, commands.ReportPassCompleted(0, "again"), True),
+        ((), commands.ReportPassIncomplete(0, (), "t"), True),
+        ((), commands.ReportPassCancelled(diagnostic("cancelled"), "t"), True),
+        ((), commands.ReportPassFailed(diagnostic("reconciliation_failed")), True),
+        ((), commands.ReportWorkerFailed(diagnostic("worker_failed")), True),
+        ((), commands.ReportMutationNotIndexed("a", "b", diagnostic("mutation_failed")), True),
+        (ERROR, commands.ReportPassStarted(), False),
+        (ERROR, commands.ReportPassIncomplete(0, (diagnostic("access_denied"),), "t"), False),
+        (ERROR, commands.ReportPassCancelled(diagnostic("cancelled"), "t"), False),
+        ((commands.AcknowledgeMutation("a", "b", None),), commands.ForgetProtections(), False),
         # A light pass wakes listeners only when it changes the index.
-        (READY, LightPassStarted(), False),
+        (READY, commands.ReportLightPassStarted(), False),
         (READY, directories("a"), False),
-        ((*READY, directories("a")), DirectoryListed(listing("a"), 0), False),
-        ((*READY, directories("a")), DirectoryListed(listing("a", metadata("a/new.jpg")), 0), True),
-        (READY, DirectoryUnobservable(diagnostic("unobservable", "a"), 0), False),
-        (READY, LightPassEnded(0, "t"), False),
+        ((*READY, directories("a")), commands.ReportDirectoryListed(listing("a"), 0), False),
+        ((*READY, directories("a")), commands.ReportDirectoryListed(listing("a", metadata("a/new.jpg")), 0), True),
+        (READY, commands.ReportDirectoryUnobservable(diagnostic("unobservable", "a"), 0), False),
+        (READY, commands.ReportLightPassEnded(0, "t"), False),
     ],
 )
 def test_listeners_hear_content_changes_and_full_pass_outcomes(
-    history: tuple[KnowledgeMessage, ...], message: KnowledgeMessage, notified: bool
+    history: tuple[commands.KnowledgeCommand, ...], message: commands.KnowledgeCommand, notified: bool
 ) -> None:
     base = KnowledgeBase()
     for earlier in history:
@@ -647,5 +644,5 @@ def test_readme_examples_match_status_responses() -> None:
     base = KnowledgeBase()
     for record in (metadata("a.jpg", 10), metadata("b.jpg", 20), metadata("c.mp4", 100), metadata("d.json", 5)):
         base.handle(observed(record))
-    base.handle(PassCompleted(0, v))
+    base.handle(commands.ReportPassCompleted(0, v))
     assert json.loads(next(block for block in blocks if '"by_kind"' in block)) == base.stats()

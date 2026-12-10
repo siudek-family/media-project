@@ -13,9 +13,9 @@ from mcp.server.transport_security import TransportSecuritySettings
 from media_server import exiftool, server
 from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
-from media_server.knowledge import FilesObserved, KnowledgeBase, PassCompleted, PassFailed, PassIncomplete, PassStarted
+from media_server.knowledge import KnowledgeBase, commands
+from media_server.media_filesystem_coordinator import MediaFilesystemCoordinator, MediaIndexMutationError
 from media_server.media_index import FileMetadata, MediaIndexConfiguration, MediaIndexDiagnostic
-from media_server.media_index_reconciler import MediaIndexMutationError, MediaIndexReconciler
 from media_server.media_root import MediaRoot
 from tests.media_fixtures import requires_exiftool, write_png
 
@@ -192,7 +192,7 @@ async def test_mutation_acknowledgment_does_not_block_status(
 def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.MonkeyPatch) -> None:
     view = KnowledgeBase()
     records = (FileMetadata("z.mov", "z.mov", 1, "now"), FileMetadata("a.jpg", "nested/a.jpg", 2, "now"), FileMetadata("b", "b", 3, "now"))
-    view.handle(FilesObserved(records, 0))
+    view.handle(commands.ReportFilesObserved(records, 0))
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=view))
     monkeypatch.setattr(Path, "stat", lambda *args, **kwargs: pytest.fail("Query must not read filesystem"))
     stats = json.loads(server.get_media_stats())
@@ -208,15 +208,15 @@ def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.
     status_keys = {"record_count", "revision", "state", "errors"}
     assert set(json.loads(server.get_media_index_status())) == status_keys
     assert set(stats) == status_keys | {"total", "media", "by_kind", "by_extension", "other_extensions"}
-    view.handle(PassCompleted(0, "historical"))
+    view.handle(commands.ReportPassCompleted(0, "historical"))
     ready = {"name": "ready", "verified_at": "historical", "lists_checked_at": "historical"}
     assert json.loads(server.get_media_index_status())["state"] == ready
     error = MediaIndexDiagnostic("nested/a", "failure", "Relative diagnostic.")
     # A scanning root carries no errors: only a degraded or failed pass reports them.
     for state, message in (
-        ({"name": "degraded", "lists_checked_at": "later"}, PassIncomplete(0, (error,), "later")),
-        ({"name": "scanning"}, PassStarted()),
-        ({"name": "error"}, PassFailed(error)),
+        ({"name": "degraded", "lists_checked_at": "later"}, commands.ReportPassIncomplete(0, (error,), "later")),
+        ({"name": "scanning"}, commands.ReportPassStarted()),
+        ({"name": "error"}, commands.ReportPassFailed(error)),
     ):
         view.handle(message)
         for tool in (server.get_media_index_status, server.get_media_stats):
@@ -229,7 +229,7 @@ def test_index_queries_are_memory_only_and_expose_freshness(monkeypatch: pytest.
 @pytest.mark.anyio
 async def test_a_stray_root_identifier_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
     view = KnowledgeBase()
-    view.handle(FilesObserved((FileMetadata("a.jpg", "a.jpg", 2, "now"),), 0))
+    view.handle(commands.ReportFilesObserved((FileMetadata("a.jpg", "a.jpg", 2, "now"),), 0))
     monkeypatch.setattr(server, "media_index", SimpleNamespace(view=view))
     for name in ("get_media_index_status", "get_media_stats"):
         response = json.loads(text(await server.mcp.call_tool(name, {"root_id": "unknown"})))
@@ -276,16 +276,16 @@ async def test_session_cancelled_during_index_start_leaves_no_running_worker(
     index_service: MediaFileService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started, release = threading.Event(), threading.Event()
-    coordinators: list[MediaIndexReconciler] = []
-    original_start = MediaIndexReconciler.start
+    coordinators: list[MediaFilesystemCoordinator] = []
+    original_start = MediaFilesystemCoordinator.start
 
-    def start(self: MediaIndexReconciler) -> None:
+    def start(self: MediaFilesystemCoordinator) -> None:
         coordinators.append(self)
         started.set()
         assert release.wait(5)
         original_start(self)
 
-    monkeypatch.setattr(MediaIndexReconciler, "start", start)
+    monkeypatch.setattr(MediaFilesystemCoordinator, "start", start)
 
     async def session() -> None:
         async with server.index_lifespan(server.mcp):

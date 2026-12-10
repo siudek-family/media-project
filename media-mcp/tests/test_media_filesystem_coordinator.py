@@ -7,8 +7,8 @@ import pytest
 
 from media_server.errors import MediaAccessError
 from media_server.filesystem import MediaFileService
+from media_server.media_filesystem_coordinator import MediaFilesystemCoordinator, MediaIndexMutationError
 from media_server.media_index import FileMetadata, MediaIndexConfiguration, MediaIndexDiagnostic
-from media_server.media_index_reconciler import MediaIndexMutationError, MediaIndexReconciler
 from media_server.media_root import MediaRoot
 
 
@@ -20,28 +20,28 @@ def wait_for(predicate, timeout: float = 5) -> None:
         threading.Event().wait(0.002)
 
 
-def make_coordinator(tmp_path: Path, interval: float = 60, batch: int = 1) -> MediaIndexReconciler:
+def make_coordinator(tmp_path: Path, interval: float = 60, batch: int = 1) -> MediaFilesystemCoordinator:
     root = tmp_path / "media"
     root.mkdir(exist_ok=True)
     catalog = tmp_path / "catalog"
     catalog.mkdir(exist_ok=True)
     service = MediaFileService(MediaRoot(root), catalog)
-    return MediaIndexReconciler(service, MediaIndexConfiguration(interval), batch)
+    return MediaFilesystemCoordinator(service, MediaIndexConfiguration(interval), batch)
 
 
-def paths(coordinator: MediaIndexReconciler) -> list[str]:
+def paths(coordinator: MediaFilesystemCoordinator) -> list[str]:
     return coordinator.view.paths()
 
 
-def state(coordinator: MediaIndexReconciler) -> dict[str, str]:
+def state(coordinator: MediaFilesystemCoordinator) -> dict[str, str]:
     return coordinator.view.status()["state"]
 
 
-def ready(coordinator: MediaIndexReconciler) -> bool:
+def ready(coordinator: MediaFilesystemCoordinator) -> bool:
     return state(coordinator)["name"] == "ready"
 
 
-def reconcile(coordinator: MediaIndexReconciler) -> None:
+def reconcile(coordinator: MediaFilesystemCoordinator) -> None:
     old = coordinator.view.status()["revision"], state(coordinator)
     coordinator.request_reconciliation()
     wait_for(lambda: ready(coordinator) and (coordinator.view.status()["revision"], state(coordinator)) != old)
@@ -218,7 +218,7 @@ def test_acknowledged_rename_and_moves_change_eligibility(tmp_path: Path) -> Non
         coordinator.stop()
 
 
-def pending(coordinator: MediaIndexReconciler) -> bool:
+def pending(coordinator: MediaFilesystemCoordinator) -> bool:
     with coordinator._queue_lock:
         return bool(coordinator._commands)
 

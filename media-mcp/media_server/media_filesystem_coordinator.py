@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Protocol
 
-from media_server import knowledge as k
 from media_server.errors import MediaAccessError
+from media_server.knowledge import KnowledgeBase, commands, events
 from media_server.media_index import (
     DirectoryListing,
     DirectoryMetadata,
@@ -87,7 +87,7 @@ class _Walk:
         return tuple(self.errors)
 
 
-class MediaIndexReconciler:
+class MediaFilesystemCoordinator:
     """Decides when and what to observe; the knowledge decides what an observation may change.
 
     The worker thread is the only writer of the knowledge; mutations reach it through one queue.
@@ -99,7 +99,7 @@ class MediaIndexReconciler:
         self.service = service
         self.configuration = configuration
         self.batch_size = batch_size
-        self.view = k.KnowledgeBase()
+        self.view = KnowledgeBase()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._started = threading.Event()
@@ -172,7 +172,7 @@ class MediaIndexReconciler:
             diagnostic = MediaIndexDiagnostic(
                 command.destination, "mutation_failed", "Filesystem operation completed, but indexing failed."
             )
-            self._dispatch(k.MutationNotIndexed(command.source, command.destination, diagnostic))
+            self._dispatch(commands.ReportMutationNotIndexed(command.source, command.destination, diagnostic))
             command.result.set_exception(
                 MediaIndexMutationError(
                     "Filesystem operation succeeded but indexing failed. The file remains at the destination; "
@@ -185,44 +185,44 @@ class MediaIndexReconciler:
             )
             raise
         else:
-            self._dispatch(k.AcknowledgeMutation(command.source, command.destination, record))
+            self._dispatch(commands.AcknowledgeMutation(command.source, command.destination, record))
             command.result.set_result(None)
 
-    def _dispatch(self, message: k.KnowledgeMessage) -> list[k.KnowledgeEvent]:
-        """Hand a fact or command to the knowledge and react to what it decided."""
-        events = self.view.handle(message)
-        for event in events:
+    def _dispatch(self, command: commands.KnowledgeCommand) -> list[events.KnowledgeEvent]:
+        """Send a command to the knowledge and react to what it decided."""
+        outcomes = self.view.handle(command)
+        for event in outcomes:
             match event:
-                case k.ReconciliationNeeded():
+                case events.ReconciliationNeeded():
                     self.request_reconciliation()
                 case (
-                    k.FilesLearned()
-                    | k.FilesUpdated()
-                    | k.FilesForgotten()
-                    | k.RevisionAdvanced()
-                    | k.DirectoriesRecorded()
-                    | k.DirectoriesForgotten()
-                    | k.UnknownDirectoriesFound()
-                    | k.PassOpened()
-                    | k.LightPassOpened()
-                    | k.StateChanged()
-                    | k.FullPassEnded()
-                    | k.PassSucceeded()
-                    | k.ErrorsAbsorbed()
-                    | k.LightDiagnosticsNoted()
-                    | k.LightPassClosed()
-                    | k.PathsProtected()
-                    | k.MutationFailureMarked()
-                    | k.ProtectionsForgotten()
+                    events.FilesLearned()
+                    | events.FilesUpdated()
+                    | events.FilesForgotten()
+                    | events.RevisionAdvanced()
+                    | events.DirectoriesRecorded()
+                    | events.DirectoriesForgotten()
+                    | events.UnknownDirectoriesFound()
+                    | events.PassOpened()
+                    | events.LightPassOpened()
+                    | events.StateChanged()
+                    | events.FullPassEnded()
+                    | events.PassSucceeded()
+                    | events.ErrorsAbsorbed()
+                    | events.LightDiagnosticsNoted()
+                    | events.LightPassClosed()
+                    | events.PathsProtected()
+                    | events.MutationFailureMarked()
+                    | events.ProtectionsForgotten()
                 ):
                     pass
-        return events
+        return outcomes
 
-    def _open(self, message: k.PassStarted | k.LightPassStarted) -> int:
+    def _open(self, command: commands.ReportPassStarted | commands.ReportLightPassStarted) -> int:
         """Open a pass and answer the token its observations carry."""
-        for event in self._dispatch(message):
+        for event in self._dispatch(command):
             match event:
-                case k.PassOpened(as_of) | k.LightPassOpened(as_of):
+                case events.PassOpened(as_of) | events.LightPassOpened(as_of):
                     return as_of
                 case _:
                     pass
@@ -272,9 +272,9 @@ class MediaIndexReconciler:
 
     def _report(self, files: list[FileMetadata], directories: list[DirectoryMetadata], as_of: int) -> None:
         if directories:
-            self._dispatch(k.DirectoriesObserved(tuple(directories), as_of))
+            self._dispatch(commands.ReportDirectoriesObserved(tuple(directories), as_of))
         if files:
-            self._dispatch(k.FilesObserved(tuple(files), as_of))
+            self._dispatch(commands.ReportFilesObserved(tuple(files), as_of))
         files.clear()
         directories.clear()
 
@@ -285,42 +285,42 @@ class MediaIndexReconciler:
         for start in range(0, len(stale), self.batch_size):
             if not self._checkpoint():
                 return False
-            self._dispatch(k.PathsObservedAbsent(tuple(stale[start : start + self.batch_size]), as_of))
+            self._dispatch(commands.ReportPathsObservedAbsent(tuple(stale[start : start + self.batch_size]), as_of))
         directories = tuple(path for path in self.view.directory_paths() if path not in walk.directories)
         if directories:
             if not self._checkpoint():
                 return False
-            self._dispatch(k.DirectoriesObservedAbsent(directories, as_of))
+            self._dispatch(commands.ReportDirectoriesObservedAbsent(directories, as_of))
         return not self._stop.is_set()
 
     def _scan(self) -> None:
-        as_of = self._open(k.PassStarted())
+        as_of = self._open(commands.ReportPassStarted())
         try:
             walk = self._observe_walk("", as_of)
             if walk is None:
                 return
             if walk.errors:
-                self._dispatch(k.PassIncomplete(as_of, walk.diagnostics(), self._now()))
+                self._dispatch(commands.ReportPassIncomplete(as_of, walk.diagnostics(), self._now()))
                 return
             if not self._remove_unseen(walk, as_of):
                 return
-            self._dispatch(k.PassCompleted(as_of, self._now()))
+            self._dispatch(commands.ReportPassCompleted(as_of, self._now()))
         except OSError, MediaAccessError:
             logger.exception("Index reconciliation failed")
             diagnostic = MediaIndexDiagnostic(".", "reconciliation_failed", "Index reconciliation failed; it will retry.")
-            self._dispatch(k.PassFailed(diagnostic))
+            self._dispatch(commands.ReportPassFailed(diagnostic))
         finally:
-            self._dispatch(k.ForgetProtections())
+            self._dispatch(commands.ForgetProtections())
             # Light passes wait one interval after any full pass.
             self._next_light = time.monotonic() + self.configuration.light_pass_interval_seconds
             if self._stop.is_set():
                 cancelled = MediaIndexDiagnostic(".", "cancelled", "Reconciliation was cancelled.")
-                self._dispatch(k.PassCancelled(cancelled, self._now()))
+                self._dispatch(commands.ReportPassCancelled(cancelled, self._now()))
 
     # Light passes.
     def _light(self) -> None:
         """Check every known directory's time, list the changed ones and walk subdirectories they reveal."""
-        as_of = self._open(k.LightPassStarted())
+        as_of = self._open(commands.ReportLightPassStarted())
         try:
             for directory in self.view.directory_paths():
                 if not self._checkpoint():
@@ -331,7 +331,7 @@ class MediaIndexReconciler:
                 observed = self.service.observe_directory(directory)
                 match observed:
                     case MediaIndexDiagnostic():
-                        self._dispatch(k.DirectoryUnobservable(observed, as_of))
+                        self._dispatch(commands.ReportDirectoryUnobservable(observed, as_of))
                         continue
                     case DirectoryMetadata(modified_at_ns=modified_at_ns):
                         if modified_at_ns == known.modified_at_ns:
@@ -339,34 +339,34 @@ class MediaIndexReconciler:
                 listing = self.service.list_directory(directory)
                 match listing:
                     case MediaIndexDiagnostic():
-                        self._dispatch(k.DirectoryUnobservable(listing, as_of))
+                        self._dispatch(commands.ReportDirectoryUnobservable(listing, as_of))
                         continue
                     case DirectoryListing() | ExcludedDirectory():
-                        events = self._dispatch(k.DirectoryListed(listing, as_of))
-                for event in events:
+                        outcomes = self._dispatch(commands.ReportDirectoryListed(listing, as_of))
+                for event in outcomes:
                     match event:
-                        case k.UnknownDirectoriesFound(paths):
+                        case events.UnknownDirectoriesFound(paths):
                             for path in paths:
                                 if not self._walk_subtree(path, as_of):
                                     return
                         case _:
                             pass
-            self._dispatch(k.LightPassEnded(as_of, self._now()))
+            self._dispatch(commands.ReportLightPassEnded(as_of, self._now()))
         except OSError, MediaAccessError:
             logger.exception("Light pass failed")
             diagnostic = MediaIndexDiagnostic(".", "light_pass_failed", "Light pass failed; it will retry.")
-            self._dispatch(k.DirectoryUnobservable(diagnostic, as_of))
-            self._dispatch(k.LightPassEnded(as_of, self._now()))
+            self._dispatch(commands.ReportDirectoryUnobservable(diagnostic, as_of))
+            self._dispatch(commands.ReportLightPassEnded(as_of, self._now()))
         finally:
-            self._dispatch(k.ForgetProtections())
+            self._dispatch(commands.ForgetProtections())
             self._next_light = time.monotonic() + self.configuration.light_pass_interval_seconds
 
     def _walk_subtree(self, path: str, as_of: int) -> bool:
         walk = self._observe_walk(path, as_of)
         if walk is None:
             return False
-        message = k.SubtreeWalked(path, frozenset(walk.files), frozenset(walk.directories), walk.diagnostics(), as_of)
-        self._dispatch(message)
+        command = commands.ReportSubtreeWalked(path, frozenset(walk.files), frozenset(walk.directories), walk.diagnostics(), as_of)
+        self._dispatch(command)
         return True
 
     # Scheduling.
@@ -432,7 +432,7 @@ class MediaIndexReconciler:
             if not self._started.is_set():
                 self._startup_error = error
             diagnostic = MediaIndexDiagnostic(".", "worker_failed", "Index worker failed; see stderr for operational details.")
-            self._dispatch(k.WorkerFailed(diagnostic))
+            self._dispatch(commands.ReportWorkerFailed(diagnostic))
         finally:
             with self._queue_lock:
                 self._accepting = False
