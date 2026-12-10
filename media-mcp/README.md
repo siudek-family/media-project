@@ -290,6 +290,8 @@ Telemetry is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTEL_SDK_DIS
 
 In Claude Code, `/telemetry <view>` opens a prepared view in the browser, for example `/telemetry tools`, `/telemetry errors` or `/telemetry index`; asking to see what the server is doing works as well. The views are defined in `../.agents/skills/telemetry/`.
 
+Log messages written during a span carry its trace ID, so the dashboard can show the logs of a trace. The server logs the end of every tool call (as a warning with the reason when it fails), of every full index pass and of every successful computation of the rename proposals. A light pass is logged only when it listed files or met errors, because most find nothing.
+
 A span is exported when it ends, so the first full pass of a large library appears only once it has finished.
 
 | Metric | Meaning |

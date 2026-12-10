@@ -31,6 +31,8 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import StatusCode
 
+logger = logging.getLogger(__name__)
+
 SERVICE_NAME = "media-mcp"
 SHUTDOWN_TIMEOUT_SECONDS = 3.0
 # The SDK's default buckets assume milliseconds. These are the MCP semantic convention's, extended for long index passes.
@@ -183,9 +185,15 @@ def _timed(histogram: metrics.Histogram, attributes: dict[str, str]) -> Generato
 
 @contextmanager
 def tool_call(name: str) -> Generator[None]:
-    """Time one tool call. Its span already exists: the MCP SDK opens one for every request."""
-    with _timed(_tool_duration, {"mcp.method.name": "tools/call", "gen_ai.tool.name": name}):
-        yield
+    """Time and log one tool call. Its span already exists: the MCP SDK opens one for every request."""
+    started = time.monotonic()
+    try:
+        with _timed(_tool_duration, {"mcp.method.name": "tools/call", "gen_ai.tool.name": name}):
+            yield
+    except Exception as error:
+        logger.warning("Tool %s failed after %.2f s: %s", name, time.monotonic() - started, error)
+        raise
+    logger.info("Tool %s completed in %.2f s", name, time.monotonic() - started)
 
 
 @contextmanager
@@ -215,7 +223,7 @@ class PassReport:
 
 @contextmanager
 def index_pass(kind: PassKind) -> Generator[PassReport]:
-    """Trace and time one index pass from the report its caller fills in."""
+    """Trace, time and log one index pass from the report its caller fills in."""
     report = PassReport()
     started = time.monotonic()
     with span(f"index.{kind}_pass") as current:
@@ -235,4 +243,9 @@ def index_pass(kind: PassKind) -> Generator[PassReport]:
             )
             if report.outcome == "failed":
                 current.set_status(StatusCode.ERROR)
-            _pass_duration.record(time.monotonic() - started, {"media.index.pass.kind": kind, "media.index.pass.outcome": report.outcome})
+            duration = time.monotonic() - started
+            _pass_duration.record(duration, {"media.index.pass.kind": kind, "media.index.pass.outcome": report.outcome})
+            # Light passes run often and mostly find nothing; those would drown the other messages.
+            if kind == "full" or report.files or report.errors or report.outcome == "failed":
+                message = "Index %s pass %s in %.2f s: %d files, %d directories, %d errors"
+                logger.info(message, kind, report.outcome, duration, report.files, report.directories, report.errors)

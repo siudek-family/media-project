@@ -260,6 +260,7 @@ class CandidateWorker:
         else:
             self.dates.purge(set(paths))
             result = RootCandidates("ready", revision, lists)
+            logger.info("Rename candidates computed for %d files at index revision %d", len(paths), revision)
         with self._lock:
             self._result = result
         return "ready" if result.state == "ready" else "unavailable"
