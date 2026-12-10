@@ -2,11 +2,12 @@
 // README at: https://github.com/devcontainers/templates/tree/main/src/python
 {
 	"name": "media_project",
-	// Two containers (see docker-compose.yml): this "dev" container has no access to the media
+	// Three containers (see docker-compose.yml): this "dev" container has no access to the media
 	// library; only the separate "media-mcp" container mounts it and serves it over MCP.
+	// "telemetry" shows that server's traces, logs and metrics at http://localhost:18888.
 	"dockerComposeFile": "docker-compose.yml",
 	"service": "dev",
-	"runServices": ["dev", "media-mcp"],
+	"runServices": ["dev", "media-mcp", "telemetry"],
 	"workspaceFolder": "/workspaces/media-project",
 	"shutdownAction": "stopCompose",
 

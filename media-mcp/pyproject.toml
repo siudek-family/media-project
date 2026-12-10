@@ -3,7 +3,13 @@ name = "media-mcp"
 version = "0.1.0"
 description = "Local MCP server for a safely configured media collection"
 requires-python = ">=3.15"
-dependencies = ["mcp[cli]>=2.3,<3", "tzdata>=2025.1"]
+dependencies = [
+    "mcp[cli]>=2.3,<3",
+    "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
+    "opentelemetry-instrumentation-logging>=0.67b1",
+    "opentelemetry-sdk>=1.46,<2",
+    "tzdata>=2025.1",
+]
 
 [project.optional-dependencies]
 dev = ["mypy", "pytest", "ruff"]

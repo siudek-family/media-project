@@ -15,6 +15,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
+from media_server import telemetry
 from media_server.config import load_media_service
 from media_server.errors import MediaAccessError, MediaConfigurationError, NamingRuleViolation
 from media_server.exiftool import ExiftoolClient, ExiftoolFailed, ExiftoolUnavailable
@@ -56,6 +57,8 @@ async def index_lifespan(_server: MCPServer) -> AsyncIterator[None]:
             await asyncio.to_thread(coordinator.stop)
             await asyncio.to_thread(candidates.stop)
             await asyncio.to_thread(exiftool.close)
+            # Here rather than at exit: uvicorn re-raises SIGTERM once the lifespan has ended, which kills the process.
+            await asyncio.to_thread(telemetry.stop_telemetry)
         if media_index is coordinator:
             media_index = None
         if rename_candidates is candidates:
@@ -80,20 +83,22 @@ def _tool(fn: _Tool) -> _Tool:
 
         @functools.wraps(fn)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return await fn(*args, **kwargs)
-            except MediaAccessError as error:
-                raise ToolError(str(error)) from error
+            with telemetry.tool_call(fn.__name__):
+                try:
+                    return await fn(*args, **kwargs)
+                except MediaAccessError as error:
+                    raise ToolError(str(error)) from error
 
         mcp.add_tool(async_wrapper)
     else:
 
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return fn(*args, **kwargs)
-            except MediaAccessError as error:
-                raise ToolError(str(error)) from error
+            with telemetry.tool_call(fn.__name__):
+                try:
+                    return fn(*args, **kwargs)
+                except MediaAccessError as error:
+                    raise ToolError(str(error)) from error
 
         mcp.add_tool(wrapper)
     return fn
@@ -111,15 +116,25 @@ def _get_media_index() -> MediaFilesystemCoordinator:
     return media_index
 
 
+def _index_totals() -> tuple[int, int] | None:
+    """Files and bytes in the index for the telemetry gauges."""
+    return None if media_index is None else media_index.view.totals()
+
+
+telemetry.observe_index(_index_totals)
+
+
 @_tool
 def get_file_info(relative_path: str) -> str:
     """Read basic metadata for one regular media file."""
+    telemetry.note_paths(path=relative_path)
     return json.dumps(_get_media_service().get_file_info(relative_path), ensure_ascii=False)
 
 
 @_tool
 def compute_checksum(relative_path: str) -> str:
     """Calculate the SHA-256 checksum of one media file."""
+    telemetry.note_paths(path=relative_path)
     return _get_media_service().compute_checksum(relative_path)
 
 
@@ -155,6 +170,7 @@ def _check_rename(source: str, destination: str) -> None:
 
 
 def _mutate_media_file(operation: Literal["rename", "move"], source_path: str, destination_path: str) -> str:
+    telemetry.note_paths(source_path=source_path, destination_path=destination_path)
     service, coordinator = _get_media_service(), _get_media_index()
     source = service._parse_relative_path(source_path).as_posix()
     if operation == "rename":
@@ -162,7 +178,8 @@ def _mutate_media_file(operation: Literal["rename", "move"], source_path: str, d
         destination = service.rename_media_file(source_path, destination_path)
     else:
         destination = service.move_media_file(source_path, destination_path)
-    coordinator.acknowledge_mutation(source, destination)
+    with telemetry.span("index.acknowledge_mutation"):
+        coordinator.acknowledge_mutation(source, destination)
     return destination
 
 
@@ -244,6 +261,7 @@ def main() -> None:
     except MediaConfigurationError as error:
         print(f"Media MCP server failed to start: {error}", file=sys.stderr)
         raise SystemExit(1) from None
+    telemetry.start_telemetry()
     # An index worker that cannot start fails the lifespan: the worker logs the details to stderr and the process
     # exits non-zero (stdio re-raises; uvicorn reports "Application startup failed" and exits with code 3).
     if http is None:

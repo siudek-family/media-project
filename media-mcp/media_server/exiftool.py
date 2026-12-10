@@ -11,6 +11,7 @@ import threading
 from collections.abc import Sequence
 from pathlib import Path
 
+from media_server import telemetry
 from media_server.errors import MediaAccessError
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,12 @@ class ExiftoolClient:
         """Date tags per readable file; files exiftool could not read are missing from the result."""
         if not paths:
             return {}
+        with telemetry.exiftool_read(len(paths)) as span:
+            tags = self._read_tags(paths)
+            span.set_attribute("media.exiftool.files_read", len(tags))
+            return tags
+
+    def _read_tags(self, paths: Sequence[Path]) -> dict[Path, dict[str, object]]:
         with self._lock:
             if self._process is None or self._process.poll() is not None:
                 self._start()

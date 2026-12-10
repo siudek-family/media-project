@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Protocol
 
+from media_server import telemetry
 from media_server.errors import MediaAccessError
 from media_server.knowledge import KnowledgeBase, commands, events
 from media_server.media_index import (
@@ -294,19 +295,27 @@ class MediaFilesystemCoordinator:
         return not self._stop.is_set()
 
     def _scan(self) -> None:
+        with telemetry.index_pass("full") as report:
+            self._full_pass(report)
+
+    def _full_pass(self, report: telemetry.PassReport) -> None:
         as_of = self._open(commands.ReportPassStarted())
         try:
             walk = self._observe_walk("", as_of)
             if walk is None:
                 return
+            report.files, report.directories, report.errors = len(walk.files), len(walk.directories), walk.error_count
             if walk.errors:
                 self._dispatch(commands.ReportPassIncomplete(as_of, walk.diagnostics(), self._now()))
+                report.outcome = "incomplete"
                 return
             if not self._remove_unseen(walk, as_of):
                 return
             self._dispatch(commands.ReportPassCompleted(as_of, self._now()))
+            report.outcome = "completed"
         except OSError, MediaAccessError:
             logger.exception("Index reconciliation failed")
+            report.outcome = "failed"
             diagnostic = MediaIndexDiagnostic(".", "reconciliation_failed", "Index reconciliation failed; it will retry.")
             self._dispatch(commands.ReportPassFailed(diagnostic))
         finally:
@@ -319,6 +328,10 @@ class MediaFilesystemCoordinator:
 
     # Light passes.
     def _light(self) -> None:
+        with telemetry.index_pass("light") as report:
+            self._light_pass(report)
+
+    def _light_pass(self, report: telemetry.PassReport) -> None:
         """Check every known directory's time, list the changed ones and walk subdirectories they reveal."""
         as_of = self._open(commands.ReportLightPassStarted())
         try:
@@ -328,9 +341,11 @@ class MediaFilesystemCoordinator:
                 known = self.view.directory(directory)
                 if known is None:  # Forgotten earlier in this pass, with its parent's listing.
                     continue
+                report.directories += 1
                 observed = self.service.observe_directory(directory)
                 match observed:
                     case MediaIndexDiagnostic():
+                        report.errors += 1
                         self._dispatch(commands.ReportDirectoryUnobservable(observed, as_of))
                         continue
                     case DirectoryMetadata(modified_at_ns=modified_at_ns):
@@ -339,21 +354,27 @@ class MediaFilesystemCoordinator:
                 listing = self.service.list_directory(directory)
                 match listing:
                     case MediaIndexDiagnostic():
+                        report.errors += 1
                         self._dispatch(commands.ReportDirectoryUnobservable(listing, as_of))
                         continue
                     case DirectoryListing() | ExcludedDirectory():
                         outcomes = self._dispatch(commands.ReportDirectoryListed(listing, as_of))
+                if isinstance(listing, DirectoryListing):
+                    report.files += len(listing.files)
+                    report.errors += len(listing.diagnostics)
                 for event in outcomes:
                     match event:
                         case events.UnknownDirectoriesFound(paths):
                             for path in paths:
-                                if not self._walk_subtree(path, as_of):
+                                if not self._walk_subtree(path, as_of, report):
                                     return
                         case _:
                             pass
             self._dispatch(commands.ReportLightPassEnded(as_of, self._now()))
+            report.outcome = "incomplete" if report.errors else "completed"
         except OSError, MediaAccessError:
             logger.exception("Light pass failed")
+            report.outcome = "failed"
             diagnostic = MediaIndexDiagnostic(".", "light_pass_failed", "Light pass failed; it will retry.")
             self._dispatch(commands.ReportDirectoryUnobservable(diagnostic, as_of))
             self._dispatch(commands.ReportLightPassEnded(as_of, self._now()))
@@ -361,10 +382,13 @@ class MediaFilesystemCoordinator:
             self._dispatch(commands.ForgetProtections())
             self._next_light = time.monotonic() + self.configuration.light_pass_interval_seconds
 
-    def _walk_subtree(self, path: str, as_of: int) -> bool:
+    def _walk_subtree(self, path: str, as_of: int, report: telemetry.PassReport) -> bool:
         walk = self._observe_walk(path, as_of)
         if walk is None:
             return False
+        report.files += len(walk.files)
+        report.directories += len(walk.directories)
+        report.errors += walk.error_count
         command = commands.ReportSubtreeWalked(path, frozenset(walk.files), frozenset(walk.directories), walk.diagnostics(), as_of)
         self._dispatch(command)
         return True
