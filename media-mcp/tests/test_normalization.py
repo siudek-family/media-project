@@ -388,42 +388,42 @@ def test_wrong_month_folder_is_misplaced() -> None:
     assert lists.misplaced == [Misplaced("2020/05/IMG_9.jpg", "2019-03-02T10:00:00", "2019/03", "ExifIFD:DateTimeOriginal")]
 
 
-def test_more_than_twenty_qualifying_files_are_truncated_in_path_order() -> None:
-    paths = sorted(f"2020/05/IMG_{index:03d}.jpg" for index in range(50))
+def test_more_than_fifty_qualifying_files_are_truncated_in_path_order() -> None:
+    paths = sorted(f"2020/05/IMG_{index:03d}.jpg" for index in range(80))
     lists = build_lists(paths, _lookup(dict.fromkeys(paths, datetime(2020, 5, 1, 12, 0, 0))))
-    assert [proposal.relative_path for proposal in lists.rename_candidates] == paths[:20]
+    assert [proposal.relative_path for proposal in lists.rename_candidates] == paths[:50]
     assert lists.rename_candidates_truncated and not lists.misplaced_truncated
 
 
 def test_walk_stops_after_the_batch_in_which_both_lists_are_truncated() -> None:
-    good = [f"2020/05/A_{index:03d}.jpg" for index in range(21)]
-    wrong = [f"2020/05/B_{index:03d}.jpg" for index in range(21)]
+    good = [f"2020/05/A_{index:03d}.jpg" for index in range(51)]
+    wrong = [f"2020/05/B_{index:03d}.jpg" for index in range(51)]
     later = [f"2021/01/C_{index:03d}.jpg" for index in range(100)]
     dates = {**dict.fromkeys(good, datetime(2020, 5, 1)), **dict.fromkeys(wrong, datetime(2019, 1, 1))}
     dates.update(dict.fromkeys(later, datetime(2021, 1, 1)))
     calls: list[list[str]] = []
     lists = build_lists(sorted(good + wrong + later), _lookup(dates, calls), batch_size=5)
     assert lists.rename_candidates_truncated and lists.misplaced_truncated
-    assert len(lists.rename_candidates) == len(lists.misplaced) == 20
-    assert sum(len(call) for call in calls) == 45
+    assert len(lists.rename_candidates) == len(lists.misplaced) == 50
+    assert sum(len(call) for call in calls) == 105
 
 
 def test_every_candidate_is_read_while_a_list_is_not_truncated() -> None:
-    good = [f"2020/05/A_{index:03d}.jpg" for index in range(30)]
+    good = [f"2020/05/A_{index:03d}.jpg" for index in range(60)]
     wrong = ["2020/05/B_000.jpg"]
     dates = {**dict.fromkeys(good, datetime(2020, 5, 1)), **dict.fromkeys(wrong, datetime(2019, 1, 1))}
     calls: list[list[str]] = []
     lists = build_lists(sorted(good + wrong), _lookup(dates, calls), batch_size=5)
     assert lists.rename_candidates_truncated and not lists.misplaced_truncated and len(lists.misplaced) == 1
-    assert sum(len(call) for call in calls) == 31
+    assert sum(len(call) for call in calls) == 61
 
 
 def test_progress_reports_copies_after_each_batch() -> None:
-    paths = [f"2020/05/IMG_{index:03d}.jpg" for index in range(45)]
+    paths = [f"2020/05/IMG_{index:03d}.jpg" for index in range(75)]
     seen: list[CandidateLists] = []
     lists = build_lists(paths, _lookup(dict.fromkeys(paths, datetime(2020, 5, 1))), batch_size=10, progress=seen.append)
-    assert [len(item.rename_candidates) for item in seen] == [0, 10, 20, 20, 20, 20]
-    assert not seen[2].rename_candidates_truncated and seen[3].rename_candidates_truncated
+    assert [len(item.rename_candidates) for item in seen] == [0, 10, 20, 30, 40, 50, 50, 50, 50]
+    assert not seen[5].rename_candidates_truncated and seen[6].rename_candidates_truncated
     assert seen[-1] == lists and seen[-1].rename_candidates is not lists.rename_candidates
 
 
@@ -517,10 +517,10 @@ def test_already_normalized_name_is_in_no_group() -> None:
 
 
 def test_format_fix_total_count() -> None:
-    paths = sorted(f"2020/05/20200501-0000{index:02d}.IMG {index}.jpg" for index in range(37))
+    paths = sorted(f"2020/05/20200501-00{index // 60:02d}{index % 60:02d}.IMG {index}.jpg" for index in range(63))
     lists = find_format_fixes(paths)
-    assert [fix.relative_path for fix in lists.format_fixes] == paths[:20]
-    assert lists.format_fixes_truncated and lists.format_fixes_total == 37
+    assert [fix.relative_path for fix in lists.format_fixes] == paths[:50]
+    assert lists.format_fixes_truncated and lists.format_fixes_total == 63
 
 
 def test_format_fixes_skip_disallowed_prefix_months_and_undated_zones() -> None:
