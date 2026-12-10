@@ -1,6 +1,10 @@
-# Spec Delta
+# server-telemetry Specification
 
-## ADDED Requirements
+## Purpose
+
+Lets an operator see what the server is doing and why it is slow or failing, through traces, metrics and logs that are exported only on request and never disturb the server.
+
+## Requirements
 
 ### Requirement: Telemetry is exported only when configured
 
