@@ -129,6 +129,20 @@ def test_exporter_log_records_are_not_exported(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.anyio
+async def test_move_span_names_the_file_and_the_folder(spans: InMemorySpanExporter, service: MediaFileService, tmp_path: Path) -> None:
+    (tmp_path / "media" / "2001/02").mkdir(parents=True)
+    async with Client(server.mcp) as client:
+        arguments = {"source_path": "photo.jpg", "destination_folder": "2001/02"}
+        assert not (await client.call_tool("move_media_file", arguments)).is_error
+
+    [move] = [span for span in named(spans, "tools/call move_media_file") if span.kind is trace.SpanKind.SERVER]
+    assert {key: value for key, value in move.attributes.items() if key.startswith("media.")} == {
+        "media.source_path": "photo.jpg",
+        "media.destination_folder": "2001/02",
+    }
+
+
+@pytest.mark.anyio
 async def test_tool_calls_are_traced_and_timed(
     recorders: tuple[InMemorySpanExporter, InMemoryMetricReader], spans: InMemorySpanExporter, service: MediaFileService
 ) -> None:

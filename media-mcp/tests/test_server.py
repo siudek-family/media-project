@@ -52,6 +52,13 @@ def text(result) -> str:
     return result.content[0].text
 
 
+def test_move_tool_takes_a_folder_and_no_file_name() -> None:
+    [move] = [tool for tool in server.mcp._tool_manager.list_tools() if tool.name == "move_media_file"]
+
+    assert set(move.parameters["properties"]) == {"source_path", "destination_folder"}
+    assert set(move.parameters["required"]) == {"source_path", "destination_folder"}
+
+
 def test_server_registers_expected_tools() -> None:
     tool_names = {tool.name for tool in server.mcp._tool_manager.list_tools()}
 
@@ -147,6 +154,22 @@ async def test_lifespan_stops_worker_and_rejects_pending_commands(
 
 
 @pytest.mark.anyio
+async def test_move_tool_changes_only_the_month(index_service: MediaFileService, tmp_path: Path) -> None:
+    root = tmp_path / "media"
+    for folder in ("2001/02/Sylwester", "2001/01/Sylwester", "2001/01/Ferie", "import"):
+        (root / folder).mkdir(parents=True)
+    (root / "2001/02/Sylwester/a.jpg").write_bytes(b"x")
+
+    async with server.index_lifespan(server.mcp):
+        for folder in ("2001/01", "2001/01/Ferie", "2001", "import", ".", ""):
+            with pytest.raises(ToolError, match="may only be moved to a folder yyyy/MM/Sylwester"):
+                await server.mcp.call_tool("move_media_file", {"source_path": "2001/02/Sylwester/a.jpg", "destination_folder": folder})
+        assert (root / "2001/02/Sylwester/a.jpg").exists()
+        arguments = {"source_path": "2001/02/Sylwester/a.jpg", "destination_folder": "2001/01/Sylwester/"}
+        assert text(await server.mcp.call_tool("move_media_file", arguments)) == "2001/01/Sylwester/a.jpg"
+
+
+@pytest.mark.anyio
 async def test_mutation_acknowledgment_does_not_block_status(
     index_service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -177,12 +200,17 @@ async def test_mutation_acknowledgment_does_not_block_status(
             assert coordinator.view.paths() == ["destination"]
             with pytest.raises(ToolError, match="traversal"):
                 await server.mcp.call_tool("rename_media_file", {**rename, "source_path": "../outside"})
-            (tmp_path / "media" / "album").mkdir()
-            (tmp_path / "media" / "album" / "existing").write_bytes(b"keep")
-            move = {"source_path": "destination"}
-            with pytest.raises(ToolError, match="no overwrite"):
-                await server.mcp.call_tool("move_media_file", {**move, "destination_path": "album/existing"})
-            assert text(await server.mcp.call_tool("move_media_file", {**move, "destination_path": "album/moved"})) == "album/moved"
+            (tmp_path / "media" / "2001/02").mkdir(parents=True)
+            (tmp_path / "media" / "2001/02" / "destination").write_bytes(b"keep")
+            move = {"source_path": "destination", "destination_folder": "2001/02"}
+            with pytest.raises(ToolError, match="already has a file or folder with that name"):
+                await server.mcp.call_tool("move_media_file", move)
+            (tmp_path / "media" / "2001/02" / "destination").unlink()
+            with pytest.raises(ToolError, match="destination_folder"):
+                await server.mcp.call_tool("move_media_file", {"source_path": "destination", "destination_path": "2001/02/moved"})
+            assert (tmp_path / "media" / "destination").read_bytes() == b"x"
+            assert text(await server.mcp.call_tool("move_media_file", move)) == "2001/02/destination"
+            assert coordinator.view.paths() == ["2001/02/destination"]
         finally:
             release.set()
             if mutation is not None and not mutation.done():

@@ -135,16 +135,102 @@ def test_rename_stays_in_same_directory(service: MediaFileService, tmp_path: Pat
     assert (tmp_path / "media" / "after.jpg").read_bytes() == b"photo"
 
 
-def test_move_stays_in_same_root_and_requires_existing_directory(service: MediaFileService, tmp_path: Path) -> None:
-    media_root = tmp_path / "media"
-    target = media_root / "album"
-    target.mkdir()
-    source = media_root / "photo.jpg"
-    source.write_bytes(b"photo")
+def tree(root: Path) -> dict[str, bytes | None]:
+    """Every entry below root with its content; None for a folder."""
+    return {path.relative_to(root).as_posix(): path.read_bytes() if path.is_file() else None for path in root.rglob("*")}
 
-    assert service.move_media_file("photo.jpg", "album/photo.jpg") == ("album/photo.jpg")
-    assert not source.exists()
-    assert (target / "photo.jpg").read_bytes() == b"photo"
+
+@pytest.mark.parametrize(
+    ("source", "folder", "destination"),
+    [
+        ("2006/12/20070101-005257.DSCN1853.mov", "2007/01", "2007/01/20070101-005257.DSCN1853.mov"),
+        ("2006/12/Obraz 036.jpg", "2006/10", "2006/10/Obraz 036.jpg"),
+        ("dokumenty/skan 01.PDF", "archiwum/", "archiwum/skan 01.PDF"),
+        ("album/photo.jpg", ".", "photo.jpg"),
+        ("photo.jpg", "album", "album/photo.jpg"),
+    ],
+)
+def test_move_keeps_the_file_name(service: MediaFileService, tmp_path: Path, source: str, folder: str, destination: str) -> None:
+    media_root = tmp_path / "media"
+    (media_root / source).parent.mkdir(parents=True, exist_ok=True)
+    (media_root / folder).mkdir(parents=True, exist_ok=True)
+    (media_root / source).write_bytes(b"photo")
+
+    assert service.move_media_file(source, folder) == destination
+    assert {path: content for path, content in tree(media_root).items() if content is not None} == {destination: b"photo"}
+
+
+@pytest.mark.parametrize(
+    ("source", "folder", "message"),
+    [
+        ("2006/12/a.mov", "2007/01", "must already exist"),
+        ("2006/12/a.mov", "2007/01/a.mov", "must already exist"),
+        ("2006/12/a.mov", "2007/b.mov", "must already exist"),
+        ("2006/12/a.mov", "2006/12", "already in the destination folder"),
+        ("2006/12/a.mov", "", "destination folder is required"),
+        ("2006/12/a.mov", "/etc", "Absolute"),
+        ("2006/12/a.mov", "../other", "traversal"),
+        ("2006/12/a.mov", "linked", "Links"),
+        ("2006/12", "2007", "not a regular file"),
+        ("2006/12/missing.mov", "2007", "not a regular file"),
+        ("link.mov", "2007", "Links"),
+    ],
+)
+def test_move_refusals_change_nothing(service: MediaFileService, tmp_path: Path, source: str, folder: str, message: str) -> None:
+    media_root = tmp_path / "media"
+    (media_root / "2006/12").mkdir(parents=True)
+    (media_root / "2007").mkdir()
+    (media_root / "2006/12/a.mov").write_bytes(b"source")
+    (media_root / "2007/b.mov").write_bytes(b"other")
+    (media_root / "linked").symlink_to(media_root / "2007", target_is_directory=True)
+    (media_root / "link.mov").symlink_to(media_root / "2006/12/a.mov")
+    before = tree(media_root)
+
+    with pytest.raises(InvalidMediaPath, match=message):
+        service.move_media_file(source, folder)
+
+    assert tree(media_root) == before
+
+
+def test_move_refuses_a_source_name_in_another_case(service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A case-insensitive filesystem opens both spellings but lists one; a second hard link hidden from the listing stands in for it.
+    media_root = tmp_path / "media"
+    (media_root / "album").mkdir()
+    (media_root / "archiwum").mkdir()
+    (media_root / "album/photo.jpg").write_bytes(b"photo")
+    os.link(media_root / "album/photo.jpg", media_root / "album/Photo.JPG")
+    original = service.folder_entry_names
+    monkeypatch.setattr(service, "folder_entry_names", lambda folder: original(folder) - {"Photo.JPG"})
+
+    with pytest.raises(InvalidMediaPath, match="spelled exactly"):
+        service.move_media_file("album/Photo.JPG", "archiwum")
+
+    assert os.listdir(media_root / "archiwum") == []
+    assert (media_root / "album/photo.jpg").read_bytes() == b"photo"
+
+
+def test_move_does_not_overwrite_an_entry_that_appears_after_the_checks(
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_root = tmp_path / "media"
+    (media_root / "album").mkdir()
+    (media_root / "photo.jpg").write_bytes(b"source")
+    original = filesystem.reject_link_components
+
+    def reject(path: Path) -> None:
+        # The last check before the file is placed; another program creates the entry right after it.
+        original(path)
+        if path == media_root / "album/photo.jpg" and checked.append(path) is None and len(checked) == 2:
+            path.write_bytes(b"late")
+
+    checked: list[Path] = []
+    monkeypatch.setattr(filesystem, "reject_link_components", reject)
+
+    with pytest.raises(FileExistsError):
+        service.move_media_file("photo.jpg", "album")
+
+    assert len(checked) == 2
+    assert tree(media_root) == {"album": None, "photo.jpg": b"source", "album/photo.jpg": b"late"}
 
 
 def test_rename_rejects_different_directory(service: MediaFileService, tmp_path: Path) -> None:
@@ -163,7 +249,7 @@ def test_move_rejects_overwrite(service: MediaFileService, tmp_path: Path) -> No
     (media_root / "album" / "photo.jpg").write_bytes(b"target")
 
     with pytest.raises(InvalidMediaPath, match="no overwrite"):
-        service.move_media_file("photo.jpg", "album/photo.jpg")
+        service.move_media_file("photo.jpg", "album")
 
     assert (media_root / "photo.jpg").read_bytes() == b"source"
     assert (media_root / "album" / "photo.jpg").read_bytes() == b"target"

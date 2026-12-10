@@ -8,7 +8,7 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from importlib.metadata import version
-from typing import Any, AsyncIterator, Callable, Literal, NamedTuple, TypeVar
+from typing import Any, AsyncIterator, Callable, NamedTuple, TypeVar
 
 import anyio
 from mcp.server import MCPServer
@@ -21,7 +21,7 @@ from media_server.errors import MediaAccessError, MediaConfigurationError, Namin
 from media_server.exiftool import ExiftoolClient, ExiftoolFailed, ExiftoolUnavailable
 from media_server.filesystem import MediaFileService
 from media_server.media_filesystem_coordinator import MediaFilesystemCoordinator
-from media_server.normalization import CaptureDate, required_name
+from media_server.normalization import CaptureDate, check_move_folder, required_name
 from media_server.rename_candidates import CandidateWorker, CaptureDateReader
 
 media_service: MediaFileService | None = None
@@ -169,15 +169,8 @@ def _check_rename(source: str, destination: str) -> None:
         raise NamingRuleViolation(f"In the dated library {source} may only be renamed to its normalized name: {expected_path}")
 
 
-def _mutate_media_file(operation: Literal["rename", "move"], source_path: str, destination_path: str) -> str:
-    telemetry.note_paths(source_path=source_path, destination_path=destination_path)
-    service, coordinator = _get_media_service(), _get_media_index()
-    source = service._parse_relative_path(source_path).as_posix()
-    if operation == "rename":
-        _check_rename(source, service._parse_relative_path(destination_path).as_posix())
-        destination = service.rename_media_file(source_path, destination_path)
-    else:
-        destination = service.move_media_file(source_path, destination_path)
+def _acknowledge_mutation(coordinator: MediaFilesystemCoordinator, source: str, destination: str) -> str:
+    """Wait until the index holds a finished rename or move, then return the file's new path."""
     with telemetry.span("index.acknowledge_mutation"):
         coordinator.acknowledge_mutation(source, destination)
     return destination
@@ -191,13 +184,27 @@ def rename_media_file(source_path: str, destination_path: str) -> str:
     proposes it) is accepted, checked against the capture date; files directly in a yyyy folder or nested deeper cannot
     be renamed yet. Elsewhere any name is accepted. Never overwrites.
     """
-    return _mutate_media_file("rename", source_path, destination_path)
+    telemetry.note_paths(source_path=source_path, destination_path=destination_path)
+    service, coordinator = _get_media_service(), _get_media_index()
+    source = service._parse_relative_path(source_path).as_posix()
+    _check_rename(source, service._parse_relative_path(destination_path).as_posix())
+    return _acknowledge_mutation(coordinator, source, service.rename_media_file(source_path, destination_path))
 
 
 @_tool
-def move_media_file(source_path: str, destination_path: str) -> str:
-    """Move one regular file to another existing directory of the media root."""
-    return _mutate_media_file("move", source_path, destination_path)
+def move_media_file(source_path: str, destination_folder: str) -> str:
+    """Move one regular file to the same place in another month, keeping its name.
+
+    destination_folder is an existing folder, without a file name. Only the yyyy/MM part may change: 2001/02/a.jpg can go
+    to any yyyy/MM, and 2001/02/Sylwester/a.jpg only to yyyy/MM/Sylwester. A file outside yyyy/MM folders can only go
+    directly into a yyyy/MM folder. A missing folder is not created. Refused when the folder already has an entry with the
+    file's name; never overwrites. Use rename_media_file to change a name. Returns the file's new path.
+    """
+    telemetry.note_paths(source_path=source_path, destination_folder=destination_folder)
+    service, coordinator = _get_media_service(), _get_media_index()
+    source = service._parse_relative_path(source_path).as_posix()
+    check_move_folder(source, service._parse_relative_path(destination_folder).as_posix())
+    return _acknowledge_mutation(coordinator, source, service.move_media_file(source_path, destination_folder))
 
 
 @_tool
