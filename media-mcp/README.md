@@ -194,12 +194,12 @@ A file in the dated library is a **candidate** when its name does not already st
 
 For candidates only, the server reads the capture date with [exiftool](https://exiftool.org/), which must be installed (`libimage-exiftool-perl`; the `media-mcp` image and the dev container include it). Tags are tried in this order, and the first valid one wins:
 
-1. EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate` (iPhone videos), EXIF `CreateDate`, XMP `DateCreated`;
+1. EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate` (iPhone videos), EXIF `CreateDate`, XMP `DateCreated`, QuickTime UserData `DateTimeOriginal`;
 2. only as fallbacks: QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` (AVCHD `.MTS`), PNG `CreationTime`.
 
 Zero dates (`0000:00:00 00:00:00`) and malformed values are skipped. Filesystem dates are never used, so a file without a usable tag (for example one whose metadata a messaging app stripped) appears in neither list. Times are local wall-clock times: values with or without an offset are used as written, and only QuickTime `CreateDate` and `MediaCreateDate`, which are stored in UTC, are converted to the configured `timezone` (default `Europe/Warsaw`). For videos from a camera listed in `quicktime_local_time` these two tags are used as written too. The make and model are read in the same exiftool call as the dates, from whichever metadata group reports them.
 
-A video can carry a wrong QuickTime `CreateDate`, for example because a converter replaced it with the conversion date or the camera wrote local time instead of UTC. To correct it without changing the existing tags, add XMP `DateCreated`, which is read before the QuickTime dates:
+A video can carry a wrong QuickTime `CreateDate`, for example because a converter replaced it with the conversion date or the camera wrote local time instead of UTC. Converters that replace it often keep the recorded time, with its UTC offset, in QuickTime UserData `DateTimeOriginal`, which is read before the QuickTime dates, so such videos need no correction; check with `exiftool -G1 -s -UserData:DateTimeOriginal clip.MP4`. Otherwise, to correct the date without changing the existing tags, add XMP `DateCreated`, which is read before both:
 
 ```bash
 exiftool -P '-XMP-photoshop:DateCreated=2022-07-31T22:17:28+02:00' clip.MP4

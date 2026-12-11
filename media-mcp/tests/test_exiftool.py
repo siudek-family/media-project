@@ -51,6 +51,15 @@ def test_added_xmp_date_wins_and_keeps_the_video_date(client: ExiftoolClient, tm
 
 
 @requires_exiftool
+def test_userdata_date_of_a_converted_video_is_read(client: ExiftoolClient, tmp_path: Path) -> None:
+    converted = datetime(2020, 11, 9, 11, 0, 28)
+    mp4 = write_mp4(tmp_path / "clip.mp4", converted, converted, UserData_DateTimeOriginal="2019:08:10 17:51:36+03:00")
+    tags = client.read_tags([mp4])[mp4]
+    assert tags["UserData:DateTimeOriginal"] == "2019:08:10 17:51:36+03:00"
+    assert capture_date(tags, WARSAW) == CaptureDate(datetime(2019, 8, 10, 17, 51, 36), "UserData:DateTimeOriginal")
+
+
+@requires_exiftool
 def test_client_keeps_one_process_and_handles_unicode_names(client: ExiftoolClient, tmp_path: Path) -> None:
     png = write_png(tmp_path / "Zażółć gęślą.png", EXIF_DateTimeOriginal="2020:05:12 14:30:15")
     assert client.read_tags([png])[png] == {"ExifIFD:DateTimeOriginal": "2020:05:12 14:30:15"}

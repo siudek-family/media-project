@@ -22,6 +22,7 @@ DATE_TAGS = (
     "-Keys:CreationDate",
     "-EXIF:CreateDate",
     "-XMP:DateCreated",
+    "-UserData:DateTimeOriginal",
     "-QuickTime:CreateDate",
     "-QuickTime:MediaCreateDate",
     "-H264:DateTimeOriginal",
