@@ -216,11 +216,14 @@ The **normalized name** is the date in 24-hour form, a dot, the normalized stem 
 
 So `2006/10/Obraz 002 .JPG` captured at 2006-10-19 08:22:40 becomes `20061019-082240.Obraz_002.jpg`.
 
-A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators. For files captured at 2006-10-20 20:11:54:
+A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators, but a counter in parentheses right after the day is kept without the day and the parentheses. The day may be written as `yyyyMMdd` or `ddMMyyyy`. For files captured at 2006-10-20 20:11:54:
 
 | Stem starts with | Original name | Normalized name |
 | --- | --- | --- |
 | The same day | `20061020_DSCN1111.MOV` | `20061020-201154.DSCN1111.mov` |
+| The same day written as `ddMMyyyy` | `20102006_DSCN1111.MOV`, `20102006.jpg` | `20061020-201154.DSCN1111.mov`, `20061020-201154.jpg` |
+| The same day and a counter in parentheses | `20061020(002).jpg`, `20102006(002).jpg` | `20061020-201154.002.jpg` |
+| The same day and anything else in parentheses | `20061020(kopia).jpg` | `20061020-201154.20061020(kopia).jpg` |
 | The same day and full time (`HHmmss`) | `20061020_201154_001.jpg` | `20061020-201154.001.jpg` |
 | The same day and a shorter number, which may be a counter | `20061020_2011.jpg`, `20061020_0012.jpg` | `20061020-201154.2011.jpg`, `20061020-201154.0012.jpg` |
 | Nothing but the date | `20061020.jpg`, `20061020_201154.jpg`, `20061020 201154.jpg` | `20061020-201154.jpg` |

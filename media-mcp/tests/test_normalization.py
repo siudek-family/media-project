@@ -763,6 +763,67 @@ def test_name_rule_for_a_name_with_a_leading_day() -> None:
     assert not rule.accepts("20061020-201154.20061020_DSCN1111.mov")
 
 
+# A leading day written as ddMMyyyy, and a counter in parentheses after a leading day
+
+PHONE_2008_MOMENT = datetime(2008, 8, 4, 21, 8, 38)
+COUNTER_MOMENT = datetime(2008, 8, 5, 18, 15, 58)
+
+DAY_AND_COUNTER_NAMES = [
+    # ddMMyyyy
+    ("04082008.jpg", PHONE_2008_MOMENT, "20080804-210838.jpg"),
+    ("04082008_DSCN1111.jpg", PHONE_2008_MOMENT, "20080804-210838.DSCN1111.jpg"),
+    ("04082008.jpg", datetime(2008, 8, 5, 0, 10), "20080805-001000.04082008.jpg"),
+    ("04082008_210838_001.jpg", PHONE_2008_MOMENT, "20080804-210838.001.jpg"),
+    ("04082008-05082008_Wycieczka.jpg", PHONE_2008_MOMENT, "20080804-210838.04082008-05082008_Wycieczka.jpg"),
+    ("04082008-20080804_DSCN1111.jpg", PHONE_2008_MOMENT, "20080804-210838.DSCN1111.jpg"),
+    # A counter in parentheses
+    ("20080805(002).jpg", COUNTER_MOMENT, "20080805-181558.002.jpg"),
+    ("04082008(002).jpg", datetime(2008, 8, 4, 21, 9, 7), "20080804-210907.002.jpg"),
+    ("20080805(002)_plaza.jpg", COUNTER_MOMENT, "20080805-181558.002_plaza.jpg"),
+    ("20080805(kopia).jpg", COUNTER_MOMENT, "20080805-181558.20080805(kopia).jpg"),
+    ("20080805().jpg", COUNTER_MOMENT, "20080805-181558.20080805().jpg"),
+    ("20080805_(002).jpg", COUNTER_MOMENT, "20080805-181558.(002).jpg"),
+    ("20080805(002).jpg", datetime(2008, 8, 6, 0, 10), "20080806-001000.20080805(002).jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DAY_AND_COUNTER_NAMES)
+def test_day_as_ddmmyyyy_or_before_a_counter_is_left_out(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DAY_AND_COUNTER_NAMES)
+def test_name_without_a_day_before_a_counter_is_stable(name: str, moment: datetime, expected: str) -> None:
+    proposed = normalized_name(name, moment, set())
+    assert find_format_fixes([f"2008/08/{proposed}"]) == CandidateLists()
+
+
+def test_space_after_a_ddmmyyyy_day_keeps_the_stem() -> None:
+    assert normalized_name("04082008 Wakacje.jpg", PHONE_2008_MOMENT, set()) == "20080804-210838.04082008_Wakacje.jpg"
+
+
+def test_name_with_a_counter_is_proposed_without_the_day() -> None:
+    path = "2008/08/20080805(002).jpg"
+    lists = build_lists([path], _lookup({path: COUNTER_MOMENT}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20080805-181558.002.jpg"]
+
+
+def test_name_renamed_with_a_day_before_a_counter_is_a_format_fix() -> None:
+    path = "2008/08/20080805-181558.20080805(002).jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20080805-181558.002.jpg")]
+    rule = required_name(path, lambda: None, lambda: {"20080805-181558.20080805(002).jpg"})
+    assert rule is not None and rule.accepts("20080805-181558.002.jpg")
+
+
+def test_name_rule_for_a_name_with_a_counter() -> None:
+    rule = required_name(
+        "2008/08/20080805(002).jpg", lambda: CaptureDate(COUNTER_MOMENT, "ExifIFD:DateTimeOriginal"), lambda: {"20080805(002).jpg"}
+    )
+    assert rule is not None and rule.expected == "20080805-181558.002.jpg"
+    assert rule.accepts("20080805-181558.002.jpg")
+    assert not rule.accepts("20080805-181558.20080805(002).jpg")
+
+
 @pytest.mark.parametrize(
     ("source", "folder"),
     [
