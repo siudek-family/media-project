@@ -21,10 +21,10 @@ DATE_TAGS = (
     "-EXIF:DateTimeOriginal",
     "-Keys:CreationDate",
     "-EXIF:CreateDate",
+    "-XMP:DateCreated",
     "-QuickTime:CreateDate",
     "-QuickTime:MediaCreateDate",
     "-H264:DateTimeOriginal",
-    "-XMP:DateCreated",
     "-PNG:CreationTime",
 )
 # Camera make and model, from whichever group reports them, to recognize cameras that store local time in QuickTime dates.

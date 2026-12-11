@@ -51,17 +51,18 @@ def _cp1252_bytes() -> dict[str, int]:
 _CP1252_BYTES = _cp1252_bytes()
 
 # Spec order: primary tags first, the rest only as fallbacks. Keys are exiftool -G1 "group:tag" names (design D3);
-# the boolean marks tags stored in UTC that are converted to the configured time zone.
+# the boolean marks tags stored in UTC that are converted to the configured time zone. XMP precedes the QuickTime dates so
+# that a date added to a video corrects a wrong one without overwriting it.
 _TAG_PRIORITY: tuple[tuple[re.Pattern[str], bool], ...] = tuple(
     (re.compile(pattern), utc)
     for pattern, utc in (
         (r"ExifIFD:DateTimeOriginal", False),
         (r"Keys:CreationDate", False),
         (r"ExifIFD:CreateDate", False),
+        (r"XMP-[\w-]+:DateCreated", False),
         (r"QuickTime:CreateDate", True),
         (r"Track(\d+):MediaCreateDate", True),
         (r"H264:DateTimeOriginal", False),
-        (r"XMP-[\w-]+:DateCreated", False),
         (r"PNG:CreationTime", False),
     )
 )

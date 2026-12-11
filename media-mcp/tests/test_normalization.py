@@ -189,6 +189,26 @@ def test_keys_creation_date_precedes_exif_create_date() -> None:
     assert capture_date(tags, WARSAW).source_tag == "Keys:CreationDate"
 
 
+@pytest.mark.parametrize("key", ["QuickTime:CreateDate", "Track1:MediaCreateDate", "H264:DateTimeOriginal"])
+def test_xmp_date_corrects_a_wrong_video_date(key: str) -> None:
+    tags = {key: "2022:07:31 22:17:58", "XMP-photoshop:DateCreated": "2022:07:31 22:17:28+02:00"}
+    date = capture_date(tags, WARSAW)
+    assert date == CaptureDate(datetime(2022, 7, 31, 22, 17, 28), "XMP-photoshop:DateCreated")
+    assert locate("2022/07/clip.MP4").allows(date.time)
+    assert normalized_name("clip.MP4", date.time, set()) == "20220731-221728.clip.mp4"
+
+
+@pytest.mark.parametrize("key", ["ExifIFD:DateTimeOriginal", "Keys:CreationDate", "ExifIFD:CreateDate"])
+def test_exif_and_keys_dates_precede_xmp(key: str) -> None:
+    tags = {"XMP-photoshop:DateCreated": "2019:01:01 10:00:00", key: "2020:05:12 14:30:15"}
+    assert capture_date(tags, WARSAW) == CaptureDate(datetime(2020, 5, 12, 14, 30, 15), key)
+
+
+def test_xmp_date_without_a_time_is_skipped() -> None:
+    tags = {"XMP-photoshop:DateCreated": "2019:08:10", "QuickTime:CreateDate": "2020:11:09 11:00:28"}
+    assert capture_date(tags, WARSAW).source_tag == "QuickTime:CreateDate"
+
+
 def test_fallback_used_when_primary_tags_are_absent() -> None:
     tags = {"Track2:MediaCreateDate": "2020:05:12 13:00:00", "Track1:MediaCreateDate": "2020:05:12 12:30:15"}
     assert capture_date(tags, WARSAW) == CaptureDate(datetime(2020, 5, 12, 14, 30, 15), "Track1:MediaCreateDate")

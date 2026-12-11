@@ -194,10 +194,18 @@ A file in the dated library is a **candidate** when its name does not already st
 
 For candidates only, the server reads the capture date with [exiftool](https://exiftool.org/), which must be installed (`libimage-exiftool-perl`; the `media-mcp` image and the dev container include it). Tags are tried in this order, and the first valid one wins:
 
-1. EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate` (iPhone videos), EXIF `CreateDate`;
-2. only as fallbacks: QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` (AVCHD `.MTS`), XMP `DateCreated`, PNG `CreationTime`.
+1. EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate` (iPhone videos), EXIF `CreateDate`, XMP `DateCreated`;
+2. only as fallbacks: QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` (AVCHD `.MTS`), PNG `CreationTime`.
 
 Zero dates (`0000:00:00 00:00:00`) and malformed values are skipped. Filesystem dates are never used, so a file without a usable tag (for example one whose metadata a messaging app stripped) appears in neither list. Times are local wall-clock times: values with or without an offset are used as written, and only QuickTime `CreateDate` and `MediaCreateDate`, which are stored in UTC, are converted to the configured `timezone` (default `Europe/Warsaw`). For videos from a camera listed in `quicktime_local_time` these two tags are used as written too. The make and model are read in the same exiftool call as the dates, from whichever metadata group reports them.
+
+A video can carry a wrong QuickTime `CreateDate`, for example because a converter replaced it with the conversion date or the camera wrote local time instead of UTC. To correct it without changing the existing tags, add XMP `DateCreated`, which is read before the QuickTime dates:
+
+```bash
+exiftool -P '-XMP-photoshop:DateCreated=2022-07-31T22:17:28+02:00' clip.MP4
+```
+
+Give the full local time and its UTC offset (in Poland `+02:00` in summer and `+01:00` in winter). A value without hours, minutes and seconds is valid XMP, but the server skips it, because a file name needs the time. `-P` keeps the file modification time, and exiftool leaves the original next to the file as `clip.MP4_original`. The server indexes that copy like any other file and still sees the wrong date in it, so delete it once you have checked the video. The tag has no effect on files with EXIF `DateTimeOriginal`, Keys `CreationDate` or EXIF `CreateDate`. The server itself never writes metadata.
 
 The **normalized name** is the date in 24-hour form, a dot, the normalized stem and the original final extension in lower case. The stem is the original name without its extension, transformed in this order:
 
