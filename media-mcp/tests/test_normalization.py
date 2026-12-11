@@ -209,6 +209,44 @@ def test_xmp_date_without_a_time_is_skipped() -> None:
     assert capture_date(tags, WARSAW).source_tag == "QuickTime:CreateDate"
 
 
+@pytest.mark.parametrize("key", ["QuickTime:CreateDate", "Track1:MediaCreateDate", "H264:DateTimeOriginal"])
+def test_userdata_date_corrects_a_converted_video(key: str) -> None:
+    tags = {key: "2020:11:09 11:00:28", "UserData:DateTimeOriginal": "2019:08:10 17:51:36+03:00"}
+    date = capture_date(tags, WARSAW)
+    assert date == CaptureDate(datetime(2019, 8, 10, 17, 51, 36), "UserData:DateTimeOriginal")
+    assert locate("2019/08/IMG_0927.MP4").allows(date.time)
+    assert normalized_name("IMG_0927.MP4", date.time, set()) == "20190810-175136.IMG_0927.mp4"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("ExifIFD:DateTimeOriginal", "2019:11:10 09:43:11"),
+        ("Keys:CreationDate", "2019:11:10 09:43:11+01:00"),
+        ("ExifIFD:CreateDate", "2019:11:10 09:43:11"),
+        ("XMP-photoshop:DateCreated", "2019:11:10 09:43:11+01:00"),
+    ],
+)
+def test_primary_and_xmp_dates_precede_userdata(key: str, value: str) -> None:
+    tags = {"UserData:DateTimeOriginal": "2019:11:10 09:40:00+01:00", key: value}
+    assert capture_date(tags, WARSAW) == CaptureDate(datetime(2019, 11, 10, 9, 43, 11), key)
+
+
+def test_userdata_date_without_a_time_is_skipped() -> None:
+    tags = {"UserData:DateTimeOriginal": "2019:08:10", "QuickTime:CreateDate": "2020:11:09 11:00:28"}
+    assert capture_date(tags, WARSAW).source_tag == "QuickTime:CreateDate"
+
+
+def test_listed_camera_does_not_change_the_userdata_date() -> None:
+    tags = {
+        "UserData:DateTimeOriginal": "2006:12:31 23:52:57+01:00",
+        "QuickTime:CreateDate": "2006:12:31 20:00:00",
+        "Nikon:Make": "NIKON DIGITAL CAMERA",
+        "Nikon:Model": "S3",
+    }
+    assert capture_date(tags, WARSAW, NIKON_S3) == CaptureDate(datetime(2006, 12, 31, 23, 52, 57), "UserData:DateTimeOriginal")
+
+
 def test_fallback_used_when_primary_tags_are_absent() -> None:
     tags = {"Track2:MediaCreateDate": "2020:05:12 13:00:00", "Track1:MediaCreateDate": "2020:05:12 12:30:15"}
     assert capture_date(tags, WARSAW) == CaptureDate(datetime(2020, 5, 12, 14, 30, 15), "Track1:MediaCreateDate")
