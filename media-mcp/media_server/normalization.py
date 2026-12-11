@@ -33,6 +33,8 @@ _WHITESPACE = re.compile(r"\s+")
 _DATE_SEPARATORS = "_-"
 # Day, separators, the digits right after them and the rest of a stem.
 _LEADING_DAY = re.compile(r"([0-9]{8})([_-]*)([0-9]*)(.*)", re.DOTALL)
+# A counter in parentheses right after a leading day, and the rest of the stem.
+_COUNTER = re.compile(r"\(([0-9]+)\)(.*)", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
 
@@ -51,17 +53,18 @@ def _cp1252_bytes() -> dict[str, int]:
 _CP1252_BYTES = _cp1252_bytes()
 
 # Spec order: primary tags first, the rest only as fallbacks. Keys are exiftool -G1 "group:tag" names (design D3);
-# the boolean marks tags stored in UTC that are converted to the configured time zone.
+# the boolean marks tags stored in UTC that are converted to the configured time zone. XMP precedes the QuickTime dates so
+# that a date added to a video corrects a wrong one without overwriting it.
 _TAG_PRIORITY: tuple[tuple[re.Pattern[str], bool], ...] = tuple(
     (re.compile(pattern), utc)
     for pattern, utc in (
         (r"ExifIFD:DateTimeOriginal", False),
         (r"Keys:CreationDate", False),
         (r"ExifIFD:CreateDate", False),
+        (r"XMP-[\w-]+:DateCreated", False),
         (r"QuickTime:CreateDate", True),
         (r"Track(\d+):MediaCreateDate", True),
         (r"H264:DateTimeOriginal", False),
-        (r"XMP-[\w-]+:DateCreated", False),
         (r"PNG:CreationTime", False),
     )
 )
@@ -246,16 +249,21 @@ def normalized_stem(stem: str) -> str:
 def without_matching_date(stem: str, moment: datetime) -> str:
     """A repaired stem without the leading day, and the full time after it, that only repeat `moment`; possibly empty.
 
-    `20061020_DSCN1111` becomes `DSCN1111`, and so does `20061020_201154_DSCN1111` at 20:11:54. Only `_` and `-` separate
-    the date from the rest. The stem is kept when its day differs, when six digits after the day are another time, so the
-    difference stays visible, and when the day starts a range such as `20061020-21`. Repeated until nothing matches.
-    A space next to the date keeps the stem, unless the stem is nothing but the day and the full time: `20061020 201154`.
+    `20061020_DSCN1111` becomes `DSCN1111`, and so does `20061020_201154_DSCN1111` at 20:11:54. The day may also be written
+    as `ddMMyyyy` (`20102006_DSCN1111`). Only `_` and `-` separate the date from the rest, except that a counter in
+    parentheses right after the day is kept without the day and the parentheses: `20061020(002)` becomes `002`. The stem
+    is kept when its day differs, when six digits after the day are another time, so the difference stays visible, and
+    when the day starts a range such as `20061020-21`. Repeated until nothing matches. A space next to the date keeps the
+    stem, unless the stem is nothing but the day and the full time: `20061020 201154`.
     """
-    day, clock = f"{moment:%Y%m%d}", f"{moment:%H%M%S}"
-    if _WHITESPACE.sub("_", stem) == f"{day}_{clock}":
+    days, clock = (f"{moment:%Y%m%d}", f"{moment:%d%m%Y}"), f"{moment:%H%M%S}"
+    if _WHITESPACE.sub("_", stem) in {f"{day}_{clock}" for day in days}:
         return ""
-    while (match := _LEADING_DAY.fullmatch(stem)) is not None and match.group(1) == day:
+    while (match := _LEADING_DAY.fullmatch(stem)) is not None and match.group(1) in days:
         separators, digits, rest = match.group(2, 3, 4)
+        if not separators and not digits and (counter := _COUNTER.fullmatch(rest)) is not None:
+            stem = counter.group(1) + counter.group(2)
+            continue
         if not separators and (digits or rest):
             return stem
         if not digits and rest[:1].isspace():
@@ -267,7 +275,7 @@ def without_matching_date(stem: str, moment: datetime) -> str:
             if remainder[:1].isspace():
                 return stem
             stem = remainder
-        elif "-" in separators and digits and digits != day:
+        elif "-" in separators and digits and digits not in days:
             return stem
         else:
             stem = digits + rest

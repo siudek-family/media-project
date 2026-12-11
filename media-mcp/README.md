@@ -194,10 +194,18 @@ A file in the dated library is a **candidate** when its name does not already st
 
 For candidates only, the server reads the capture date with [exiftool](https://exiftool.org/), which must be installed (`libimage-exiftool-perl`; the `media-mcp` image and the dev container include it). Tags are tried in this order, and the first valid one wins:
 
-1. EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate` (iPhone videos), EXIF `CreateDate`;
-2. only as fallbacks: QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` (AVCHD `.MTS`), XMP `DateCreated`, PNG `CreationTime`.
+1. EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate` (iPhone videos), EXIF `CreateDate`, XMP `DateCreated`;
+2. only as fallbacks: QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` (AVCHD `.MTS`), PNG `CreationTime`.
 
 Zero dates (`0000:00:00 00:00:00`) and malformed values are skipped. Filesystem dates are never used, so a file without a usable tag (for example one whose metadata a messaging app stripped) appears in neither list. Times are local wall-clock times: values with or without an offset are used as written, and only QuickTime `CreateDate` and `MediaCreateDate`, which are stored in UTC, are converted to the configured `timezone` (default `Europe/Warsaw`). For videos from a camera listed in `quicktime_local_time` these two tags are used as written too. The make and model are read in the same exiftool call as the dates, from whichever metadata group reports them.
+
+A video can carry a wrong QuickTime `CreateDate`, for example because a converter replaced it with the conversion date or the camera wrote local time instead of UTC. To correct it without changing the existing tags, add XMP `DateCreated`, which is read before the QuickTime dates:
+
+```bash
+exiftool -P '-XMP-photoshop:DateCreated=2022-07-31T22:17:28+02:00' clip.MP4
+```
+
+Give the full local time and its UTC offset (in Poland `+02:00` in summer and `+01:00` in winter). A value without hours, minutes and seconds is valid XMP, but the server skips it, because a file name needs the time. `-P` keeps the file modification time, and exiftool leaves the original next to the file as `clip.MP4_original`. The server indexes that copy like any other file and still sees the wrong date in it, so delete it once you have checked the video. The tag has no effect on files with EXIF `DateTimeOriginal`, Keys `CreationDate` or EXIF `CreateDate`. The server itself never writes metadata.
 
 The **normalized name** is the date in 24-hour form, a dot, the normalized stem and the original final extension in lower case. The stem is the original name without its extension, transformed in this order:
 
@@ -208,11 +216,14 @@ The **normalized name** is the date in 24-hour form, a dot, the normalized stem 
 
 So `2006/10/Obraz 002 .JPG` captured at 2006-10-19 08:22:40 becomes `20061019-082240.Obraz_002.jpg`.
 
-A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators. For files captured at 2006-10-20 20:11:54:
+A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators, but a counter in parentheses right after the day is kept without the day and the parentheses. The day may be written as `yyyyMMdd` or `ddMMyyyy`. For files captured at 2006-10-20 20:11:54:
 
 | Stem starts with | Original name | Normalized name |
 | --- | --- | --- |
 | The same day | `20061020_DSCN1111.MOV` | `20061020-201154.DSCN1111.mov` |
+| The same day written as `ddMMyyyy` | `20102006_DSCN1111.MOV`, `20102006.jpg` | `20061020-201154.DSCN1111.mov`, `20061020-201154.jpg` |
+| The same day and a counter in parentheses | `20061020(002).jpg`, `20102006(002).jpg` | `20061020-201154.002.jpg` |
+| The same day and anything else in parentheses | `20061020(kopia).jpg` | `20061020-201154.20061020(kopia).jpg` |
 | The same day and full time (`HHmmss`) | `20061020_201154_001.jpg` | `20061020-201154.001.jpg` |
 | The same day and a shorter number, which may be a counter | `20061020_2011.jpg`, `20061020_0012.jpg` | `20061020-201154.2011.jpg`, `20061020-201154.0012.jpg` |
 | Nothing but the date | `20061020.jpg`, `20061020_201154.jpg`, `20061020 201154.jpg` | `20061020-201154.jpg` |

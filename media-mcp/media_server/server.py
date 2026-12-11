@@ -224,7 +224,8 @@ def get_media_stats() -> str:
 def get_rename_candidates() -> str:
     """Propose normalized date-based names (yyyyMMdd-HHmmss.<stem with spaces as _>.<lower-case ext>, where a day and full time
     at the start of the stem that only repeat that date are left out: 20061020_DSCN1111.MOV becomes
-    20061020-201154.DSCN1111.mov, and 20061020_201154.jpg just 20061020-201154.jpg) for up to 50 files in yyyy/MM
+    20061020-201154.DSCN1111.mov, and 20061020_201154.jpg just 20061020-201154.jpg; the day may also be written ddMMyyyy, and a
+    counter in parentheses after it is kept alone: 20061020(002).jpg becomes 20061020-201154.002.jpg) for up to 50 files in yyyy/MM
     folders or event folders one level below, from embedded capture dates read with exiftool; list up to 50 files whose
     date is not allowed in their folder; and list up to 50 already prefixed files that are not yet normalized
     (format_fixes, with format_fixes_total counting all of them).

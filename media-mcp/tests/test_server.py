@@ -570,6 +570,17 @@ async def test_leading_day_that_matches_is_left_out(index_service: MediaFileServ
 
 
 @pytest.mark.anyio
+async def test_ddmmyyyy_day_before_a_counter_is_left_out(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
+    from datetime import datetime
+
+    _files(tmp_path, "2008/08/04082008(002).jpg")
+    async with server.index_lifespan(server.mcp):
+        capture_dates({"2008/08/04082008(002).jpg": datetime(2008, 8, 4, 21, 9, 7)})
+        destination = "2008/08/20080804-210907.002.jpg"
+        assert await _rename("2008/08/04082008(002).jpg", destination) == destination
+
+
+@pytest.mark.anyio
 async def test_rename_collision_uses_live_folder_names(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
     from datetime import datetime
 

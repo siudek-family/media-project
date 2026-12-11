@@ -42,6 +42,15 @@ def test_client_reads_date_tags_under_g1_keys(client: ExiftoolClient, tmp_path: 
 
 
 @requires_exiftool
+def test_added_xmp_date_wins_and_keeps_the_video_date(client: ExiftoolClient, tmp_path: Path) -> None:
+    recorded = datetime(2022, 7, 31, 22, 17, 58)
+    mp4 = write_mp4(tmp_path / "clip.mp4", recorded, recorded, **{"XMP-photoshop_DateCreated": "2022-07-31T22:17:28+02:00"})
+    tags = client.read_tags([mp4])[mp4]
+    assert tags["QuickTime:CreateDate"] == tags["Track1:MediaCreateDate"] == "2022:07:31 22:17:58"
+    assert capture_date(tags, WARSAW) == CaptureDate(datetime(2022, 7, 31, 22, 17, 28), "XMP-photoshop:DateCreated")
+
+
+@requires_exiftool
 def test_client_keeps_one_process_and_handles_unicode_names(client: ExiftoolClient, tmp_path: Path) -> None:
     png = write_png(tmp_path / "Zażółć gęślą.png", EXIF_DateTimeOriginal="2020:05:12 14:30:15")
     assert client.read_tags([png])[png] == {"ExifIFD:DateTimeOriginal": "2020:05:12 14:30:15"}
