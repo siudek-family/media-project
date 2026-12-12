@@ -35,6 +35,10 @@ _DATE_SEPARATORS = "_-"
 _LEADING_DAY = re.compile(r"([0-9]{8})([_-]*)([0-9]*)(.*)", re.DOTALL)
 # A counter in parentheses right after a leading day, and the rest of the stem.
 _COUNTER = re.compile(r"\(([0-9]+)\)(.*)", re.DOTALL)
+# A counter after a dot right after a leading day, ending the stem.
+_DOT_COUNTER = re.compile(r"\.([0-9]+)")
+# A leading date and time written as yyyy-MM-dd HH.mm.ss (Dropbox Camera Upload), and the rest of the stem.
+_DASHED_DATE_TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})[\s_]+([0-9]{2})\.([0-9]{2})\.([0-9]{2})(.*)", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
 
@@ -256,8 +260,17 @@ def without_matching_date(stem: str, moment: datetime) -> str:
     parentheses right after the day is kept without the day and the parentheses: `20061020(002)` becomes `002`. The stem
     is kept when its day differs, when six digits after the day are another time, so the difference stays visible, and
     when the day starts a range such as `20061020-21`. Repeated until nothing matches. A space next to the date keeps the
-    stem, unless the stem is nothing but the day and the full time: `20061020 201154`.
+    stem, unless the stem is nothing but the day and the full time: `20061020 201154`. A day followed by a dot and digits
+    that end the stem is a counter too: `20061020.2` becomes `2`.
+
+    A leading `yyyy-MM-dd HH.mm.ss` (a run of whitespace or `_` between the day and the time) is judged as if written
+    `yyyyMMdd_HHmmss`: `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`. When nothing is left out, the stem is kept as it
+    was written, not in the compact form.
     """
+    if (dashed := _DASHED_DATE_TIME.fullmatch(stem)) is not None:
+        compact = "{}{}{}_{}{}{}".format(*dashed.group(1, 2, 3, 4, 5, 6)) + dashed.group(7)
+        shortened = without_matching_date(compact, moment)
+        return stem if shortened == compact else shortened
     days, clock = (f"{moment:%Y%m%d}", f"{moment:%d%m%Y}"), f"{moment:%H%M%S}"
     if _WHITESPACE.sub("_", stem) in {f"{day}_{clock}" for day in days}:
         return ""
@@ -265,6 +278,9 @@ def without_matching_date(stem: str, moment: datetime) -> str:
         separators, digits, rest = match.group(2, 3, 4)
         if not separators and not digits and (counter := _COUNTER.fullmatch(rest)) is not None:
             stem = counter.group(1) + counter.group(2)
+            continue
+        if not separators and not digits and (counter := _DOT_COUNTER.fullmatch(rest)) is not None:
+            stem = counter.group(1)
             continue
         if not separators and (digits or rest):
             return stem

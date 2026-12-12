@@ -862,6 +862,73 @@ def test_name_rule_for_a_name_with_a_counter() -> None:
     assert not rule.accepts("20080805-181558.20080805(002).jpg")
 
 
+# A leading date and time written as yyyy-MM-dd HH.mm.ss, and a counter after a dot
+
+DROPBOX_MOMENT = datetime(2010, 8, 28, 17, 59, 38)
+DOT_COUNTER_MOMENT = datetime(2010, 8, 26, 18, 35, 4)
+
+DASHED_DATE_TIME_NAMES = [
+    ("2010-08-28 17.59.38.jpg", DROPBOX_MOMENT, "20100828-175938.jpg"),
+    ("2010-08-28 17.59.38_DSCN1111.jpg", DROPBOX_MOMENT, "20100828-175938.DSCN1111.jpg"),
+    ("2010-08-27 17.19.26.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.26.jpg"),
+    ("2010-08-28 17.59.38.jpg", datetime(2010, 8, 29, 0, 10), "20100829-001000.2010-08-28_17.59.38.jpg"),
+    ("2010-08-28.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28.jpg"),
+    ("2010-08-28 Wakacje.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28_Wakacje.jpg"),
+]
+
+DOT_COUNTER_NAMES = [
+    ("20100826.2.JPG", DOT_COUNTER_MOMENT, "20100826-183504.2.jpg"),
+    ("26082010.3.jpg", datetime(2010, 8, 26, 18, 34, 55), "20100826-183455.3.jpg"),
+    ("20100826.DSCN1111.jpg", DOT_COUNTER_MOMENT, "20100826-183504.20100826.DSCN1111.jpg"),
+    ("20100826.2_kopia.jpg", DOT_COUNTER_MOMENT, "20100826-183504.20100826.2_kopia.jpg"),
+    ("20100826.2.jpg", datetime(2010, 8, 27, 0, 10), "20100827-001000.20100826.2.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DASHED_DATE_TIME_NAMES)
+def test_dashed_date_and_time_that_matches_is_left_out(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DOT_COUNTER_NAMES)
+def test_number_after_a_dot_is_kept_as_a_counter(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DASHED_DATE_TIME_NAMES + DOT_COUNTER_NAMES)
+def test_name_with_a_dashed_date_or_dot_counter_is_stable(name: str, moment: datetime, expected: str) -> None:
+    proposed = normalized_name(name, moment, set())
+    assert find_format_fixes([f"2010/08/{proposed}"]) == CandidateLists()
+
+
+@pytest.mark.parametrize(
+    ("path", "fixed"),
+    [
+        ("2010/08/20100828-175938.2010-08-28_17.59.38.jpg", "20100828-175938.jpg"),
+        ("2010/08/20100826-183504.20100826.2.jpg", "20100826-183504.2.jpg"),
+    ],
+)
+def test_name_renamed_with_a_dashed_date_or_dot_counter_is_a_format_fix(path: str, fixed: str) -> None:
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, fixed)]
+    rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]})
+    assert rule is not None and rule.accepts(fixed)
+
+
+def test_name_with_a_dashed_date_is_proposed_without_it() -> None:
+    path = "2010/08/2010-08-28 17.59.38.jpg"
+    lists = build_lists([path], _lookup({path: DROPBOX_MOMENT}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20100828-175938.jpg"]
+
+
+def test_name_rule_for_a_name_with_a_dot_counter() -> None:
+    rule = required_name(
+        "2010/08/20100826.2.JPG", lambda: CaptureDate(DOT_COUNTER_MOMENT, "ExifIFD:DateTimeOriginal"), lambda: {"20100826.2.JPG"}
+    )
+    assert rule is not None and rule.expected == "20100826-183504.2.jpg"
+    assert rule.accepts("20100826-183504.2.jpg")
+    assert not rule.accepts("20100826-183504.20100826.2.jpg")
+
+
 @pytest.mark.parametrize(
     ("source", "folder"),
     [
