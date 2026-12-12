@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from media_server.errors import MoveRuleViolation, NamingRuleViolation
 
-LIST_LIMIT = 50
+LIST_LIMIT = 100
 LOOKUP_BATCH = 40
 
 # Dated zones (design D1): directly in a root-level yyyy/MM folder, or directly in one event folder below it.

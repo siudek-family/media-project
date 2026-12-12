@@ -129,11 +129,11 @@ A rename candidate whose capture month is not allowed for its folder SHALL NOT r
 
 ### Requirement: Bounded, deterministic candidate lists
 
-Files SHALL be examined in ascending relative-path order. The rename-candidate, misplaced and format-fix lists SHALL each hold at most the first 50 qualifying files in that order and SHALL each be marked truncated when a 51st qualifying file exists. Examination of metadata MAY stop once the rename-candidate and misplaced lists are both truncated; the response SHALL NOT report a total count for those two lists. The format-fix list SHALL report its total count.
+Files SHALL be examined in ascending relative-path order. The rename-candidate, misplaced and format-fix lists SHALL each hold at most the first 100 qualifying files in that order and SHALL each be marked truncated when a 101st qualifying file exists. Examination of metadata MAY stop once the rename-candidate and misplaced lists are both truncated; the response SHALL NOT report a total count for those two lists. The format-fix list SHALL report its total count.
 
 #### Scenario: More than twenty qualifying files
-- **WHEN** a root has 80 files that qualify for a proposed name
-- **THEN** the rename-candidate list holds the 50 with the lowest relative paths
+- **WHEN** a root has 130 files that qualify for a proposed name
+- **THEN** the rename-candidate list holds the 100 with the lowest relative paths
 - **AND** the response indicates that the list was truncated
 
 #### Scenario: Stable lists without changes
@@ -150,7 +150,7 @@ The lists SHALL be recomputed after each full index pass, each light pass that c
 
 #### Scenario: New file appears in the list
 - **WHEN** a new qualifying file is added to a month folder and the index reflects it
-- **THEN** a later response includes it if it falls within the first 50 in path order
+- **THEN** a later response includes it if it falls within the first 100 in path order
 
 #### Scenario: File found by a light pass
 - **WHEN** a light pass adds a qualifying file to the index
@@ -334,8 +334,8 @@ A file in a dated zone whose name has a date prefix followed by a stem and an ex
 - **THEN** their format fixes are `20200501-120000.a_b.jpg` and `20200501-120000-1.a_b.jpg`, and no format fix or rename proposal in a folder repeats another's name
 
 #### Scenario: Total count
-- **WHEN** a root has 63 format fixes
-- **THEN** the format-fix list holds the first 50 in path order, is marked truncated, and the total is 63
+- **WHEN** a root has 113 format fixes
+- **THEN** the format-fix list holds the first 100 in path order, is marked truncated, and the total is 113
 
 ### Requirement: rename_media_file accepts only the normalized name in dated zones
 
@@ -635,7 +635,7 @@ While the first full pass in this process is running, the server SHALL compute t
 - **THEN** a response given before the pass ends lists its proposed name
 
 #### Scenario: Misplaced file before the first pass ends
-- **WHEN** the first full pass is still running, more than 50 files already qualify for a proposed name, and a later indexed file has a capture month that contradicts its folder
+- **WHEN** the first full pass is still running, more than 100 files already qualify for a proposed name, and a later indexed file has a capture month that contradicts its folder
 - **THEN** that file can appear in the misplaced list before the pass ends
 
 #### Scenario: Files found later are added

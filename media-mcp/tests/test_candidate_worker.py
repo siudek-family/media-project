@@ -115,15 +115,15 @@ def test_published_change_triggers_recompute_and_reads_only_new_files(setup) -> 
     assert [item["relative_path"] for item in worker.candidates()["rename_candidates"]] == ["2020/05/b.jpg"]
 
 
-def test_list_beyond_fifty_files_is_truncated(setup) -> None:
+def test_list_beyond_a_hundred_files_is_truncated(setup) -> None:
     root, view, reader, worker = setup
-    for index in range(60):
-        reader.dates[f"IMG_{index:02d}.jpg"] = "2020:05:01 08:00:00"
-        _add(root, view, f"2020/05/IMG_{index:02d}.jpg")
+    for index in range(110):
+        reader.dates[f"IMG_{index:03d}.jpg"] = "2020:05:01 08:00:00"
+        _add(root, view, f"2020/05/IMG_{index:03d}.jpg")
     _verify(view)
     _until(lambda: worker.candidates()["current"])
     response = worker.candidates()
-    assert len(response["rename_candidates"]) == 50 and response["rename_candidates_truncated"]
+    assert len(response["rename_candidates"]) == 100 and response["rename_candidates_truncated"]
     assert response["misplaced"] == [] and not response["misplaced_truncated"]
 
 
@@ -220,7 +220,7 @@ def test_renames_during_the_first_computation_restart_it(setup) -> None:
     reader.gate = threading.Event()
     held = threading.Event()
     reader.hold = ("IMG_080.jpg", held)
-    for index in range(125):
+    for index in range(175):
         reader.dates[f"IMG_{index:03d}.jpg"] = "2020:05:01 08:00:00"
         _add(root, view, f"2020/05/IMG_{index:03d}.jpg")
     _verify(view)
@@ -236,10 +236,10 @@ def test_renames_during_the_first_computation_restart_it(setup) -> None:
     held.set()
     _until(lambda: worker.candidates()["current"])
     assert worker.candidates()["state"] == "ready"
-    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(40, 90)]
+    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(40, 140)]
     # No file read before the restart is read again after it.
-    assert reader.reads[before:] == [f"IMG_{index:03d}.jpg" for index in range(40, 125)]
-    assert len(reader.reads) == len(set(reader.reads)) == 125
+    assert reader.reads[before:] == [f"IMG_{index:03d}.jpg" for index in range(40, 175)]
+    assert len(reader.reads) == len(set(reader.reads)) == 175
 
 
 def test_format_fixes_are_returned_during_the_first_walk(setup) -> None:
@@ -300,19 +300,19 @@ def _month(root: Path, view: KnowledgeBase, reader: FakeReader, first: int, last
 
 def test_proposals_and_misplaced_files_appear_during_discovery(setup) -> None:
     root, view, reader, worker = setup
-    _month(root, view, reader, 0, 60)
+    _month(root, view, reader, 0, 110)
     reader.dates["late.jpg"] = "2019:01:01 08:00:00"
     _add(root, view, "2020/05/late.jpg")
-    # The misplaced file lies beyond the 50 listed proposals and the first batch of reads.
+    # The misplaced file lies beyond the 100 listed proposals and the first batch of reads.
     _until(lambda: worker.candidates()["misplaced"] != [])
     response = worker.candidates()
-    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(50)] and response["rename_candidates_truncated"]
+    assert _listed(worker) == [f"2020/05/IMG_{index:03d}.jpg" for index in range(100)] and response["rename_candidates_truncated"]
     assert [item["relative_path"] for item in response["misplaced"]] == ["2020/05/late.jpg"]
     time.sleep(0.3)  # Well past the end of the computation: finishing does not make it complete.
     response = worker.candidates()
     assert response["state"] == "computing" and response["computed_revision"] is None
     assert not response["current"] and not response["verified"]
-    assert len(reader.reads) == 61
+    assert len(reader.reads) == 111
 
 
 def test_discovery_does_not_abandon_a_running_computation(setup) -> None:
