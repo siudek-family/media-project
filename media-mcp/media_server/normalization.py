@@ -38,6 +38,8 @@ _COUNTER = re.compile(r"\(([0-9]+)\)(.*)", re.DOTALL)
 # A counter after a dot right after a leading day, ending the stem.
 _DOT_COUNTER = re.compile(r"\.([0-9]+)")
 # A leading date and time written as yyyy-MM-dd HH.mm.ss (Dropbox Camera Upload), and the rest of the stem.
+# Offsets in seconds from the capture time at which a day and full time in a stem still repeat it.
+_TIME_TOLERANCE = (-1, 0, 1)
 _DASHED_DATE_TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})[\s_]+([0-9]{2})\.([0-9]{2})\.([0-9]{2})(.*)", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
@@ -266,16 +268,24 @@ def without_matching_date(stem: str, moment: datetime) -> str:
     A leading `yyyy-MM-dd HH.mm.ss` (a run of whitespace or `_` between the day and the time) is judged as if written
     `yyyyMMdd_HHmmss`: `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`. When nothing is left out, the stem is kept as it
     was written, not in the compact form.
+
+    A day and full time match when they are within one second of `moment`, in either direction, so the day may be the next
+    or the previous one: `20061020_201155_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
     """
     if (dashed := _DASHED_DATE_TIME.fullmatch(stem)) is not None:
         compact = "{}{}{}_{}{}{}".format(*dashed.group(1, 2, 3, 4, 5, 6)) + dashed.group(7)
         shortened = without_matching_date(compact, moment)
         return stem if shortened == compact else shortened
-    days, clock = (f"{moment:%Y%m%d}", f"{moment:%d%m%Y}"), f"{moment:%H%M%S}"
-    if _WHITESPACE.sub("_", stem) in {f"{day}_{clock}" for day in days}:
+    days = {f"{moment:%Y%m%d}", f"{moment:%d%m%Y}"}
+    nearby = [moment + timedelta(seconds=offset) for offset in _TIME_TOLERANCE]
+    stamps = {(f"{when:{form}}", f"{when:%H%M%S}") for when in nearby for form in ("%Y%m%d", "%d%m%Y")}
+    if _WHITESPACE.sub("_", stem) in {f"{day}_{clock}" for day, clock in stamps}:
         return ""
-    while (match := _LEADING_DAY.fullmatch(stem)) is not None and match.group(1) in days:
-        separators, digits, rest = match.group(2, 3, 4)
+    while (match := _LEADING_DAY.fullmatch(stem)) is not None:
+        day, (separators, digits, rest) = match.group(1), match.group(2, 3, 4)
+        # A neighbouring day counts only with its full time; the six-digit branch below checks what follows the time.
+        if day not in days and not (separators and (day, digits) in stamps):
+            return stem
         if not separators and not digits and (counter := _COUNTER.fullmatch(rest)) is not None:
             stem = counter.group(1) + counter.group(2)
             continue
@@ -287,7 +297,7 @@ def without_matching_date(stem: str, moment: datetime) -> str:
         if not digits and rest[:1].isspace():
             return stem
         if len(digits) == 6:
-            if digits != clock or (rest and rest[0] not in _DATE_SEPARATORS):
+            if (day, digits) not in stamps or (rest and rest[0] not in _DATE_SEPARATORS):
                 return stem
             remainder = rest.lstrip(_DATE_SEPARATORS)
             if remainder[:1].isspace():
