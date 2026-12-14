@@ -664,7 +664,7 @@ def test_stem_date_differs_from_the_capture_date() -> None:
 
 @pytest.mark.parametrize(
     ("name", "expected"),
-    [("20261202_230315_001.jpg", "20261202-230315.001.jpg"), ("IMG_20261202_230315.jpg", "20261202-230315.IMG_20261202_230315.jpg")],
+    [("20261202_230315_001.jpg", "20261202-230315.001.jpg"), ("Foto_20261202_230315.jpg", "20261202-230315.Foto_20261202_230315.jpg")],
 )
 def test_stem_with_more_than_the_date(name: str, expected: str) -> None:
     assert normalized_name(name, PHONE_MOMENT, set()) == expected
@@ -885,6 +885,26 @@ DASHED_DATE_TIME_NAMES = [
     ("2010-08-28 17.59.38.jpg", datetime(2010, 8, 29, 0, 10), "20100829-001000.2010-08-28_17.59.38.jpg"),
     ("2010-08-28.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28.jpg"),
     ("2010-08-28 Wakacje.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28_Wakacje.jpg"),
+    ("2010-08-28 17.59.385.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28_17.59.385.jpg"),
+]
+
+ANDROID_MOMENT = datetime(2011, 11, 16, 23, 0, 40)
+
+PHONE_DATE_TIME_NAMES = [
+    ("IMG_20111116_230040.jpg", ANDROID_MOMENT, "20111116-230040.jpg"),
+    ("IMG_20111116_230041.jpg", ANDROID_MOMENT, "20111116-230040.jpg"),
+    ("VID_20111116_230039.mp4", ANDROID_MOMENT, "20111116-230040.mp4"),
+    ("IMG_20111116_230040_HDR.jpg", ANDROID_MOMENT, "20111116-230040.HDR.jpg"),
+    ("IMG_20111116_230042.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111116_230042.jpg"),
+    ("IMG_20111116.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111116.jpg"),
+    ("IMG_20111116_2300401.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111116_2300401.jpg"),
+    ("IMG_20111117_230040.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111117_230040.jpg"),
+    ("PXL_20111116_230040.jpg", ANDROID_MOMENT, "20111116-230040.PXL_20111116_230040.jpg"),
+    ("data-2011-11-6-17-50-58.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.3gp"),
+    ("data-2011-11-27-22-39-37.3gp", datetime(2011, 11, 27, 22, 39, 37), "20111127-223937.3gp"),
+    ("data-2011-11-6-7-5-8_x.3gp", datetime(2011, 11, 6, 7, 5, 8), "20111106-070508.x.3gp"),
+    ("data-2011-11-6-17-50-56.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-56.3gp"),
+    ("data-2011-11-6-17-50-588.3gp", datetime(2011, 11, 6, 17, 50, 58), "20111106-175058.data-2011-11-6-17-50-588.3gp"),
 ]
 
 DOT_COUNTER_NAMES = [
@@ -924,6 +944,36 @@ def test_name_renamed_with_a_dashed_date_or_dot_counter_is_a_format_fix(path: st
     assert find_format_fixes([path]).format_fixes == [FormatFix(path, fixed)]
     rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]})
     assert rule is not None and rule.accepts(fixed)
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), PHONE_DATE_TIME_NAMES)
+def test_phone_date_and_time_that_matches_is_left_out(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), PHONE_DATE_TIME_NAMES)
+def test_name_with_a_phone_date_is_stable(name: str, moment: datetime, expected: str) -> None:
+    proposed = normalized_name(name, moment, set())
+    assert find_format_fixes([f"2011/11/{proposed}"]) == CandidateLists()
+
+
+@pytest.mark.parametrize(
+    ("path", "fixed"),
+    [
+        ("2011/11/20111116-230040.IMG_20111116_230041.jpg", "20111116-230040.jpg"),
+        ("2011/11/20111106-175059.data-2011-11-6-17-50-58.3gp", "20111106-175059.3gp"),
+    ],
+)
+def test_name_renamed_with_a_phone_date_is_a_format_fix(path: str, fixed: str) -> None:
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, fixed)]
+    rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]})
+    assert rule is not None and rule.accepts(fixed)
+
+
+def test_name_with_a_phone_date_is_proposed_without_it() -> None:
+    path = "2011/11/IMG_20111116_230041.jpg"
+    lists = build_lists([path], _lookup({path: ANDROID_MOMENT}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20111116-230040.jpg"]
 
 
 def test_name_with_a_dashed_date_is_proposed_without_it() -> None:

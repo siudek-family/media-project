@@ -37,10 +37,19 @@ _LEADING_DAY = re.compile(r"([0-9]{8})([_-]*)([0-9]*)(.*)", re.DOTALL)
 _COUNTER = re.compile(r"\(([0-9]+)\)(.*)", re.DOTALL)
 # A counter after a dot right after a leading day, ending the stem.
 _DOT_COUNTER = re.compile(r"\.([0-9]+)")
-# A leading date and time written as yyyy-MM-dd HH.mm.ss (Dropbox Camera Upload), and the rest of the stem.
 # Offsets in seconds from the capture time at which a day and full time in a stem still repeat it.
 _TIME_TOLERANCE = (-1, 0, 1)
-_DASHED_DATE_TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})[\s_]+([0-9]{2})\.([0-9]{2})\.([0-9]{2})(.*)", re.DOTALL)
+# Leading dates and times in other forms, each with year, month, day, hour, minute, second and the rest of the stem: as
+# Dropbox Camera Upload (yyyy-MM-dd HH.mm.ss), Android cameras (IMG_ or VID_yyyyMMdd_HHmmss) and phone recorders
+# (data-yyyy-M-d-H-mm-ss, fields without leading zeros) write them.
+_OTHER_DATE_FORMS = tuple(
+    re.compile(pattern, re.DOTALL)
+    for pattern in (
+        r"([0-9]{4})-([0-9]{2})-([0-9]{2})[\s_]+([0-9]{2})\.([0-9]{2})\.([0-9]{2})(?![0-9])(.*)",
+        r"(?:IMG|VID)_([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])(.*)",
+        r"data-([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})(?![0-9])(.*)",
+    )
+)
 
 Zone = Literal["month", "event", "reserved", "free"]
 
@@ -265,17 +274,20 @@ def without_matching_date(stem: str, moment: datetime) -> str:
     stem, unless the stem is nothing but the day and the full time: `20061020 201154`. A day followed by a dot and digits
     that end the stem is a counter too: `20061020.2` becomes `2`.
 
-    A leading `yyyy-MM-dd HH.mm.ss` (a run of whitespace or `_` between the day and the time) is judged as if written
-    `yyyyMMdd_HHmmss`: `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`. When nothing is left out, the stem is kept as it
-    was written, not in the compact form.
+    A leading `yyyy-MM-dd HH.mm.ss` (a run of whitespace or `_` between the day and the time), `IMG_yyyyMMdd_HHmmss`,
+    `VID_yyyyMMdd_HHmmss` or `data-yyyy-M-d-H-mm-ss` (one or two digits in each field after the year) is judged as if
+    written `yyyyMMdd_HHmmss`: `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`, and `IMG_20061020_201154` nothing. When
+    nothing is left out, the stem is kept as it was written, not in the compact form, so `IMG_` stays with a day alone.
 
     A day and full time match when they are within one second of `moment`, in either direction, so the day may be the next
     or the previous one: `20061020_201155_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
     """
-    if (dashed := _DASHED_DATE_TIME.fullmatch(stem)) is not None:
-        compact = "{}{}{}_{}{}{}".format(*dashed.group(1, 2, 3, 4, 5, 6)) + dashed.group(7)
-        shortened = without_matching_date(compact, moment)
-        return stem if shortened == compact else shortened
+    for form in _OTHER_DATE_FORMS:
+        if (other := form.fullmatch(stem)) is not None:
+            year, *parts, rest = other.groups()
+            compact = year + "".join(part.zfill(2) for part in parts[:2]) + "_" + "".join(part.zfill(2) for part in parts[2:]) + rest
+            shortened = without_matching_date(compact, moment)
+            return stem if shortened == compact else shortened
     days = {f"{moment:%Y%m%d}", f"{moment:%d%m%Y}"}
     nearby = [moment + timedelta(seconds=offset) for offset in _TIME_TOLERANCE]
     stamps = {(f"{when:{form}}", f"{when:%H%M%S}") for when in nearby for form in ("%Y%m%d", "%d%m%Y")}
