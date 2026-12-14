@@ -160,7 +160,7 @@ def _check_rename(source: str, destination: str) -> None:
     """Refuse a rename that breaks the dated library's naming rule (design D4); other renames pass unchanged."""
     service = _get_media_service()
     folder = source.rsplit("/", 1)[0] if "/" in source else ""
-    rule = required_name(source, lambda: _capture_date(source), lambda: service.folder_entry_names(folder))
+    rule = required_name(source, lambda: _capture_date(source), lambda: service.folder_entry_names(folder), service.timezone)
     if rule is None:
         return
     destination_folder, _, destination_name = destination.rpartition("/")
@@ -228,7 +228,8 @@ def get_rename_candidates() -> str:
     counter in parentheses or after a dot that follows it is kept alone: 20061020(002).jpg becomes 20061020-201154.002.jpg and
     20061020.2.jpg 20061020-201154.2.jpg; a day and time written yyyy-MM-dd HH.mm.ss count as yyyyMMdd_HHmmss:
     2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg, and so do IMG_ or VID_yyyyMMdd_HHmmss and data-yyyy-M-d-H-mm-ss:
-    IMG_20061020_201154.jpg becomes 20061020-201154.jpg; a full time up to 3 s later or 1 s earlier still counts as the same) for up to 100
+    IMG_20061020_201154.jpg becomes 20061020-201154.jpg; yyyyMMdd_HHmmssfff_iOS is a UTC time converted to the configured time
+    zone first; a full time up to 3 s later or 1 s earlier still counts as the same) for up to 100
     files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool; list up to 100
     files whose date is not allowed in their folder; and list
     up to 100 already prefixed files that are not yet normalized (format_fixes, with format_fixes_total counting all of them).

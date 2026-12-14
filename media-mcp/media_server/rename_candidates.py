@@ -276,8 +276,8 @@ class CandidateWorker:
         try:
             # Path-only, so its result survives a missing exiftool (design D8); the folder names it proposed into are shared.
             folders: FolderNames = {}
-            fixes = find_format_fixes(paths, folders=folders)
-            lists = build_lists(paths, lookup, progress=progress, fixes=fixes, folders=folders)
+            fixes = find_format_fixes(paths, folders=folders, zone=self.dates.zone)
+            lists = build_lists(paths, lookup, progress=progress, fixes=fixes, folders=folders, zone=self.dates.zone)
         except _Stopped, _Abandoned:
             # The published lists stay until the next computation, which a superseded walk has pending.
             return "abandoned"

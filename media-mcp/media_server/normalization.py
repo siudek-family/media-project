@@ -19,6 +19,9 @@ from zoneinfo import ZoneInfo
 from media_server.errors import MoveRuleViolation, NamingRuleViolation
 
 LIST_LIMIT = 100
+# The time zone of capture dates when the configuration names none; leading dates written in UTC are converted to it.
+DEFAULT_TIMEZONE = "Europe/Warsaw"
+DEFAULT_ZONE = ZoneInfo(DEFAULT_TIMEZONE)
 LOOKUP_BATCH = 40
 
 # Dated zones (design D1): directly in a root-level yyyy/MM folder, or directly in one event folder below it.
@@ -51,6 +54,9 @@ _OTHER_DATE_FORMS = tuple(
         r"data-([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})(?![0-9])(.*)",
     )
 )
+# A leading UTC date and time with milliseconds as OneDrive names iPhone camera uploads (yyyyMMdd_HHmmssfff_iOS), and the
+# rest of the stem.
+_UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
 
@@ -264,7 +270,7 @@ def normalized_stem(stem: str) -> str:
     return _WHITESPACE.sub("_", _repaired_stem(stem))
 
 
-def without_matching_date(stem: str, moment: datetime) -> str:
+def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_ZONE) -> str:
     """A repaired stem without the leading day, and the full time after it, that only repeat `moment`; possibly empty.
 
     `20061020_DSCN1111` becomes `DSCN1111`, and so does `20061020_201154_DSCN1111` at 20:11:54. The day may also be written
@@ -280,14 +286,25 @@ def without_matching_date(stem: str, moment: datetime) -> str:
     written `yyyyMMdd_HHmmss`: `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`, and `IMG_20061020_201154` nothing. When
     nothing is left out, the stem is kept as it was written, not in the compact form, so `IMG_` stays with a day alone.
 
+    A leading `yyyyMMdd_HHmmssfff_iOS` is a UTC time: it is converted to `zone` and then judged the same way, so
+    `20130121_150239000_iOS` becomes nothing at 2013-01-21 16:02:39 in Europe/Warsaw.
+
     A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
     the next or the previous one: `20061020_201157_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
     """
+    if (utc := _UTC_DATE_FORM.fullmatch(stem)) is not None:
+        try:
+            written = datetime.strptime("".join(utc.group(1, 2, 3, 4, 5, 6)), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return stem
+        compact = f"{written.astimezone(zone):%Y%m%d_%H%M%S}" + utc.group(7)
+        shortened = without_matching_date(compact, moment, zone)
+        return stem if shortened == compact else shortened
     for form in _OTHER_DATE_FORMS:
         if (other := form.fullmatch(stem)) is not None:
             year, *parts, rest = other.groups()
             compact = year + "".join(part.zfill(2) for part in parts[:2]) + "_" + "".join(part.zfill(2) for part in parts[2:]) + rest
-            shortened = without_matching_date(compact, moment)
+            shortened = without_matching_date(compact, moment, zone)
             return stem if shortened == compact else shortened
     days = {f"{moment:%Y%m%d}", f"{moment:%d%m%Y}"}
     nearby = [moment + timedelta(seconds=offset) for offset in _TIME_TOLERANCE]
@@ -323,13 +340,14 @@ def without_matching_date(stem: str, moment: datetime) -> str:
     return stem
 
 
-def normalized_name(name: str, moment: datetime, taken: set[str]) -> str | None:
+def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo = DEFAULT_ZONE) -> str | None:
     """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
 
     A leading date in the stem that only repeats the name date is left out (`without_matching_date`). When nothing else
     remains, the name has no stem: `20261202_230315.JPG` becomes `20261202-230315.jpg`. Without an extension such a stem
     stays, since a bare prefix would not be a prefixed name. `taken` holds case-folded names of the other files in the
-    folder. None when the stem is empty after normalization.
+    folder. `zone` is the time zone of `moment`, for leading dates written in UTC. None when the stem is empty after
+    normalization.
     """
     suffix = PurePosixPath(name).suffix
     stem = _repaired_stem(name[: len(name) - len(suffix)])
@@ -337,7 +355,7 @@ def normalized_name(name: str, moment: datetime, taken: set[str]) -> str | None:
         return None
     prefix = f"{moment:%Y%m%d-%H%M%S}"
     # Before whitespace becomes `_`, since a space does not separate a date from the rest of the name.
-    remainder = without_matching_date(stem, moment)
+    remainder = without_matching_date(stem, moment, zone)
     rest = suffix.lower() if suffix and not remainder else f".{_WHITESPACE.sub('_', remainder or stem)}{suffix.lower()}"
     proposal, counter = f"{prefix}{rest}", 0
     while proposal.casefold() in taken:
@@ -427,7 +445,7 @@ def _prefixed_original(location: Location) -> tuple[datetime, str] | None:
     return moment, rest
 
 
-def format_fix(location: Location, taken: set[str]) -> str | None:
+def format_fix(location: Location, taken: set[str], zone: ZoneInfo = DEFAULT_ZONE) -> str | None:
     """The normalized name of a prefixed file whose prefix month is allowed, when it differs from the current name.
 
     `taken` holds case-folded names of the other files in the folder (the file's own name excluded).
@@ -435,7 +453,7 @@ def format_fix(location: Location, taken: set[str]) -> str | None:
     parts = _prefixed_original(location)
     if parts is None or not location.allows(parts[0]):
         return None
-    name = normalized_name(parts[1], parts[0], taken)
+    name = normalized_name(parts[1], parts[0], taken, zone)
     return name if name is not None and name != location.name else None
 
 
@@ -450,7 +468,9 @@ def _names_of(folders: FolderNames, paths: Sequence[str], folder: str) -> set[st
     return names
 
 
-def find_format_fixes(paths: Sequence[str], limit: int = LIST_LIMIT, folders: FolderNames | None = None) -> CandidateLists:
+def find_format_fixes(
+    paths: Sequence[str], limit: int = LIST_LIMIT, folders: FolderNames | None = None, zone: ZoneInfo = DEFAULT_ZONE
+) -> CandidateLists:
     """Format fixes from sorted paths alone, no metadata: the first `limit` in path order and the total count (design D8).
 
     Each proposed name is added to `folders`, so no two fixes in a folder get the same name; pass the same mapping to
@@ -465,7 +485,7 @@ def find_format_fixes(paths: Sequence[str], limit: int = LIST_LIMIT, folders: Fo
         names = _names_of(folders, paths, location.folder)
         own = location.name.casefold()
         names.discard(own)
-        fixed = format_fix(location, names)
+        fixed = format_fix(location, names, zone)
         names.add(own)
         if fixed is None:
             continue
@@ -494,6 +514,7 @@ def build_lists(
     progress: Callable[[CandidateLists], None] | None = None,
     fixes: CandidateLists | None = None,
     folders: FolderNames | None = None,
+    zone: ZoneInfo = DEFAULT_ZONE,
 ) -> CandidateLists:
     """Walk sorted paths, look up capture dates in batches and fill the candidate and misplaced lists to `limit`.
 
@@ -504,7 +525,7 @@ def build_lists(
     each batch, so callers can show partial results during a long first walk.
     """
     folders = {} if folders is None else folders
-    lists = fixes.copy() if fixes is not None else find_format_fixes(paths, limit, folders)
+    lists = fixes.copy() if fixes is not None else find_format_fixes(paths, limit, folders, zone)
     if progress is not None:
         progress(lists.copy())
     pending: list[Candidate | Misplaced] = []
@@ -530,7 +551,7 @@ def build_lists(
                 add_misplaced(_misplaced(item.relative_path, location, date.time, date.source_tag))
                 continue
             names = _names_of(folders, paths, item.folder)
-            name = normalized_name(item.name, date.time, names)
+            name = normalized_name(item.name, date.time, names, zone)
             if name is None:
                 continue
             if len(lists.rename_candidates) >= limit:
@@ -580,11 +601,14 @@ class NameRule:
         return match is not None and name.casefold() not in self.taken
 
 
-def required_name(relative_path: str, capture: Callable[[], CaptureDate | None], folder_names: Callable[[], set[str]]) -> NameRule | None:
+def required_name(
+    relative_path: str, capture: Callable[[], CaptureDate | None], folder_names: Callable[[], set[str]], zone: ZoneInfo = DEFAULT_ZONE
+) -> NameRule | None:
     """The names `rename_media_file` may give a file (design D4), or None where no naming rule applies.
 
     `capture` returns the file's capture date and is called only for a name without a date prefix; `folder_names` returns
-    the live names of the file's folder. Raises NamingRuleViolation when the file may not be renamed at all.
+    the live names of the file's folder; `zone` is the time zone of capture dates. Raises NamingRuleViolation when the file
+    may not be renamed at all.
     """
     location = locate(relative_path)
     if location.zone == "free":
@@ -610,7 +634,7 @@ def required_name(relative_path: str, capture: Callable[[], CaptureDate | None],
             "move the file to the right folder first."
         )
     taken = frozenset(name.casefold() for name in folder_names()) - {location.name.casefold()}
-    expected = normalized_name(original, moment, set(taken))
+    expected = normalized_name(original, moment, set(taken), zone)
     if expected is None:
         raise NamingRuleViolation(f"The name of {relative_path} is empty after normalization; it has no normalized name.")
     if expected == location.name:
