@@ -1100,3 +1100,40 @@ def test_move_may_change_the_month(source: str, folder: str) -> None:
 def test_move_may_not_change_the_level_or_event(source: str, folder: str, required: str) -> None:
     with pytest.raises(MoveRuleViolation, match=f"to a folder {required}, where"):
         check_move_folder(source, folder)
+
+
+# A leading day and counter as Windows Phone cameras name photos
+
+WP_MOMENT = datetime(2013, 3, 19, 9, 36, 16)
+
+WINDOWS_PHONE_NAMES = [
+    ("WP_20130319_001.jpg", WP_MOMENT, "20130319-093616.001.jpg"),
+    ("WP_20130319_001_HDR.jpg", WP_MOMENT, "20130319-093616.001_HDR.jpg"),
+    ("WP_20130320_001.jpg", WP_MOMENT, "20130319-093616.WP_20130320_001.jpg"),
+    ("WP_20130319_0012.jpg", WP_MOMENT, "20130319-093616.WP_20130319_0012.jpg"),
+    ("WP_20130319.jpg", WP_MOMENT, "20130319-093616.WP_20130319.jpg"),
+    ("WP_20130319_09_36_16_Pro.jpg", WP_MOMENT, "20130319-093616.WP_20130319_09_36_16_Pro.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), WINDOWS_PHONE_NAMES)
+def test_windows_phone_day_that_matches_leaves_the_counter(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), WINDOWS_PHONE_NAMES)
+def test_name_with_a_windows_phone_day_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+def test_name_renamed_with_a_windows_phone_day_is_a_format_fix() -> None:
+    path = "2013/03/20130319-093616.WP_20130319_001.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20130319-093616.001.jpg")]
+    rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]})
+    assert rule is not None and rule.accepts("20130319-093616.001.jpg")
+
+
+def test_name_with_a_windows_phone_day_is_proposed_with_the_counter() -> None:
+    path = "2013/03/WP_20130319_001.jpg"
+    lists = build_lists([path], _lookup({path: WP_MOMENT}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20130319-093616.001.jpg"]

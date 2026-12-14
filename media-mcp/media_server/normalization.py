@@ -56,6 +56,8 @@ _OTHER_DATE_FORMS = tuple(
 )
 # A leading UTC date and time with milliseconds as OneDrive names iPhone camera uploads (yyyyMMdd_HHmmssfff_iOS), and the
 # rest of the stem.
+# A leading day and a three-digit counter as Windows Phone cameras name photos (WP_yyyyMMdd_nnn), and the rest of the stem.
+_WINDOWS_PHONE_DAY = re.compile(r"WP_([0-9]{8}_[0-9]{3}(?![0-9]).*)", re.DOTALL)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
@@ -287,7 +289,8 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     nothing is left out, the stem is kept as it was written, not in the compact form, so `IMG_` stays with a day alone.
 
     A leading `yyyyMMdd_HHmmssfff_iOS` is a UTC time: it is converted to `zone` and then judged the same way, so
-    `20130121_150239000_iOS` becomes nothing at 2013-01-21 16:02:39 in Europe/Warsaw.
+    `20130121_150239000_iOS` becomes nothing at 2013-01-21 16:02:39 in Europe/Warsaw. A leading `WP_yyyyMMdd_nnn` is
+    judged as `yyyyMMdd_nnn`, so only the counter is kept: `WP_20061020_001` becomes `001`.
 
     A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
     the next or the previous one: `20061020_201157_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
@@ -300,6 +303,9 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
         compact = f"{written.astimezone(zone):%Y%m%d_%H%M%S}" + utc.group(7)
         shortened = without_matching_date(compact, moment, zone)
         return stem if shortened == compact else shortened
+    if (phone := _WINDOWS_PHONE_DAY.fullmatch(stem)) is not None:
+        shortened = without_matching_date(phone.group(1), moment, zone)
+        return stem if shortened == phone.group(1) else shortened
     for form in _OTHER_DATE_FORMS:
         if (other := form.fullmatch(stem)) is not None:
             year, *parts, rest = other.groups()
