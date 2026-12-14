@@ -37,8 +37,9 @@ _LEADING_DAY = re.compile(r"([0-9]{8})([_-]*)([0-9]*)(.*)", re.DOTALL)
 _COUNTER = re.compile(r"\(([0-9]+)\)(.*)", re.DOTALL)
 # A counter after a dot right after a leading day, ending the stem.
 _DOT_COUNTER = re.compile(r"\.([0-9]+)")
-# Offsets in seconds from the capture time at which a day and full time in a stem still repeat it.
-_TIME_TOLERANCE = (-1, 0, 1)
+# Offsets in seconds from the capture time at which a day and full time in a stem still repeat it: a time in a name is
+# up to three seconds later than the capture time, and a phone recorder wrote one a second earlier.
+_TIME_TOLERANCE = (-1, 0, 1, 2, 3)
 # Leading dates and times in other forms, each with year, month, day, hour, minute, second and the rest of the stem: as
 # Dropbox Camera Upload (yyyy-MM-dd HH.mm.ss), Android cameras (IMG_ or VID_yyyyMMdd_HHmmss) and phone recorders
 # (data-yyyy-M-d-H-mm-ss, fields without leading zeros) write them.
@@ -279,8 +280,8 @@ def without_matching_date(stem: str, moment: datetime) -> str:
     written `yyyyMMdd_HHmmss`: `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`, and `IMG_20061020_201154` nothing. When
     nothing is left out, the stem is kept as it was written, not in the compact form, so `IMG_` stays with a day alone.
 
-    A day and full time match when they are within one second of `moment`, in either direction, so the day may be the next
-    or the previous one: `20061020_201155_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
+    A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
+    the next or the previous one: `20061020_201157_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
     """
     for form in _OTHER_DATE_FORMS:
         if (other := form.fullmatch(stem)) is not None:

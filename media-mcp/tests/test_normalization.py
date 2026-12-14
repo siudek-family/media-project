@@ -729,18 +729,21 @@ LEADING_DATE_NAMES = [
     ("20061020_20.jpg", CAMERA_MOMENT, "20061020-201154.20.jpg"),
     ("20061020_20-22_Wycieczka.jpg", CAMERA_MOMENT, "20061020-201154.20-22_Wycieczka.jpg"),
     ("20061020_201154_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
-    ("20061020_201156_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201156_001.jpg"),
-    # A full time one second off still repeats the capture time, even across midnight
+    ("20061020_201158_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201158_001.jpg"),
+    ("20061020_201152_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201152_001.jpg"),
+    # A full time up to three seconds later or one second earlier still repeats the capture time, even across midnight
     ("20061020_201155_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
+    ("20061020_201157_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     ("20061020_201153_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     ("20061020_201155.jpg", CAMERA_MOMENT, "20061020-201154.jpg"),
     ("20061020 201155.jpg", CAMERA_MOMENT, "20061020-201154.jpg"),
     ("20061021_000000_x.jpg", datetime(2006, 10, 20, 23, 59, 59), "20061020-235959.x.jpg"),
+    ("20061021_000002_x.jpg", datetime(2006, 10, 20, 23, 59, 59), "20061020-235959.x.jpg"),
     ("20061020_235959_x.jpg", datetime(2006, 10, 21, 0, 0, 0), "20061021-000000.x.jpg"),
     ("20061021_x.jpg", datetime(2006, 10, 20, 23, 59, 59), "20061020-235959.20061021_x.jpg"),
-    ("20061021_000001_x.jpg", datetime(2006, 10, 20, 23, 59, 59), "20061020-235959.20061021_000001_x.jpg"),
+    ("20061021_000003_x.jpg", datetime(2006, 10, 20, 23, 59, 59), "20061020-235959.20061021_000003_x.jpg"),
     ("20061020_201154(0).jpg", CAMERA_MOMENT, "20061020-201154.20061020_201154(0).jpg"),
-    ("20061020_201156.1.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201156.1.jpg"),
+    ("20061020_201158.1.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201158.1.jpg"),
     ("20061020_0012.jpg", CAMERA_MOMENT, "20061020-201154.0012.jpg"),
     ("20061020_201.jpg", CAMERA_MOMENT, "20061020-201154.201.jpg"),
     # A range of days
@@ -777,8 +780,8 @@ def test_name_with_a_leading_date_left_out_is_stable(name: str, moment: datetime
         ("20061020_201154_ foo.jpg", "20061020-201154.20061020_201154__foo.jpg", "20061020-201154.foo.jpg"),
         ("20061020_201154_ - foo.jpg", "20061020-201154.20061020_201154__-_foo.jpg", "20061020-201154.foo.jpg"),
         ("20061020_201155 001.jpg", "20061020-201154.20061020_201155_001.jpg", "20061020-201154.001.jpg"),
-        ("20061020_201156 001.jpg", "20061020-201154.20061020_201156_001.jpg", None),
-        ("20061020 201156.jpg", "20061020-201154.20061020_201156.jpg", None),
+        ("20061020_201158 001.jpg", "20061020-201154.20061020_201158_001.jpg", None),
+        ("20061020 201158.jpg", "20061020-201154.20061020_201158.jpg", None),
         ("20061020 - 21 Wycieczka.jpg", "20061020-201154.20061020_-_21_Wycieczka.jpg", None),
     ],
 )
@@ -800,6 +803,13 @@ def test_name_renamed_with_a_repeated_day_is_a_format_fix() -> None:
     assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20061020-201154.DSCN1111.mov")]
     rule = required_name(path, lambda: None, lambda: {"20061020-201154.20061020_DSCN1111.mov"})
     assert rule is not None and rule.accepts("20061020-201154.DSCN1111.mov")
+
+
+def test_name_renamed_with_a_time_three_seconds_later_is_a_format_fix() -> None:
+    path = "2006/10/20061020-201154.20061020_201157_001.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20061020-201154.001.jpg")]
+    rule = required_name(path, lambda: None, lambda: {"20061020-201154.20061020_201157_001.jpg"})
+    assert rule is not None and rule.accepts("20061020-201154.001.jpg")
 
 
 def test_name_rule_for_a_name_with_a_leading_day() -> None:
@@ -881,7 +891,9 @@ DASHED_DATE_TIME_NAMES = [
     ("2010-08-28 17.59.38.jpg", DROPBOX_MOMENT, "20100828-175938.jpg"),
     ("2010-08-28 17.59.38_DSCN1111.jpg", DROPBOX_MOMENT, "20100828-175938.DSCN1111.jpg"),
     ("2010-08-27 17.19.26.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.jpg"),
-    ("2010-08-27 17.19.27.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.27.jpg"),
+    ("2010-08-27 17.19.28.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.jpg"),
+    ("2010-08-27 17.19.29.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.29.jpg"),
+    ("2010-08-27 17.19.23.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.23.jpg"),
     ("2010-08-28 17.59.38.jpg", datetime(2010, 8, 29, 0, 10), "20100829-001000.2010-08-28_17.59.38.jpg"),
     ("2010-08-28.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28.jpg"),
     ("2010-08-28 Wakacje.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28_Wakacje.jpg"),
@@ -895,7 +907,9 @@ PHONE_DATE_TIME_NAMES = [
     ("IMG_20111116_230041.jpg", ANDROID_MOMENT, "20111116-230040.jpg"),
     ("VID_20111116_230039.mp4", ANDROID_MOMENT, "20111116-230040.mp4"),
     ("IMG_20111116_230040_HDR.jpg", ANDROID_MOMENT, "20111116-230040.HDR.jpg"),
-    ("IMG_20111116_230042.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111116_230042.jpg"),
+    ("IMG_20111116_230042.jpg", ANDROID_MOMENT, "20111116-230040.jpg"),
+    ("IMG_20111116_230043.jpg", ANDROID_MOMENT, "20111116-230040.jpg"),
+    ("IMG_20111116_230044.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111116_230044.jpg"),
     ("IMG_20111116.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111116.jpg"),
     ("IMG_20111116_2300401.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111116_2300401.jpg"),
     ("IMG_20111117_230040.jpg", ANDROID_MOMENT, "20111116-230040.IMG_20111117_230040.jpg"),
@@ -903,7 +917,7 @@ PHONE_DATE_TIME_NAMES = [
     ("data-2011-11-6-17-50-58.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.3gp"),
     ("data-2011-11-27-22-39-37.3gp", datetime(2011, 11, 27, 22, 39, 37), "20111127-223937.3gp"),
     ("data-2011-11-6-7-5-8_x.3gp", datetime(2011, 11, 6, 7, 5, 8), "20111106-070508.x.3gp"),
-    ("data-2011-11-6-17-50-56.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-56.3gp"),
+    ("data-2011-11-6-17-50-57.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-57.3gp"),
     ("data-2011-11-6-17-50-588.3gp", datetime(2011, 11, 6, 17, 50, 58), "20111106-175058.data-2011-11-6-17-50-588.3gp"),
 ]
 
