@@ -227,8 +227,9 @@ def get_rename_candidates() -> str:
     20061020-201154.DSCN1111.mov, and 20061020_201154.jpg just 20061020-201154.jpg; the day may also be written ddMMyyyy, and a
     counter in parentheses or after a dot that follows it is kept alone: 20061020(002).jpg becomes 20061020-201154.002.jpg and
     20061020.2.jpg 20061020-201154.2.jpg; a day and time written yyyy-MM-dd HH.mm.ss count as yyyyMMdd_HHmmss:
-    2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg) for up to 100 files in yyyy/MM folders or event folders one level
-    below, from embedded capture dates read with exiftool; list up to 100 files whose date is not allowed in their folder; and list
+    2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg; a full time one second off still counts as the same) for up to 100
+    files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool; list up to 100
+    files whose date is not allowed in their folder; and list
     up to 100 already prefixed files that are not yet normalized (format_fixes, with format_fixes_total counting all of them).
 
     Read-only: nothing is renamed; use rename_media_file to apply a proposal or format fix. Lists are current only when
