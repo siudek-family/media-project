@@ -216,7 +216,7 @@ The **normalized name** is the date in 24-hour form, a dot, the normalized stem 
 
 So `2006/10/Obraz 002 .JPG` captured at 2006-10-19 08:22:40 becomes `20061019-082240.Obraz_002.jpg`.
 
-A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators, but a counter in parentheses right after the day, or digits after a dot that end the stem, are kept without the day and the parentheses or dot. The day may be written as `yyyyMMdd` or `ddMMyyyy`, and a day and time as `yyyy-MM-dd HH.mm.ss` (as Dropbox Camera Upload names photos), which is judged like `yyyyMMdd_HHmmss` and kept as written when it does not match. For files captured at 2006-10-20 20:11:54:
+A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators, but a counter in parentheses right after the day, or digits after a dot that end the stem, are kept without the day and the parentheses or dot. The day may be written as `yyyyMMdd` or `ddMMyyyy`, and a day and time as `yyyy-MM-dd HH.mm.ss` (as Dropbox Camera Upload names photos), `IMG_yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss` (as Android cameras do) or `data-yyyy-M-d-H-mm-ss` (as some phone recorders do, without leading zeros), each judged like `yyyyMMdd_HHmmss` and kept as written when it does not match. For files captured at 2006-10-20 20:11:54:
 
 | Stem starts with | Original name | Normalized name |
 | --- | --- | --- |
@@ -228,6 +228,7 @@ A date at the start of the stem that only repeats the name date is left out, tog
 | The same day and anything else in parentheses | `20061020(kopia).jpg` | `20061020-201154.20061020(kopia).jpg` |
 | The same day and full time (`HHmmss`), or a time one second off | `20061020_201154_001.jpg`, `20061020_201155_001.jpg` | `20061020-201154.001.jpg` |
 | The same day and time written as `yyyy-MM-dd HH.mm.ss` | `2006-10-20 20.11.54.jpg`, `2006-10-20 20.11.54_DSCN1111.jpg` | `20061020-201154.jpg`, `20061020-201154.DSCN1111.jpg` |
+| The same day and time written as `IMG_yyyyMMdd_HHmmss`, `VID_yyyyMMdd_HHmmss` or `data-yyyy-M-d-H-mm-ss` | `IMG_20061020_201154.jpg`, `VID_20061020_201155_HDR.mp4`, `data-2006-10-20-20-11-54.3gp` | `20061020-201154.jpg`, `20061020-201154.HDR.mp4`, `20061020-201154.3gp` |
 | A day and time written as `yyyy-MM-dd HH.mm.ss` more than one second from the capture time | `2006-10-20 20.11.56.jpg` | `20061020-201154.2006-10-20_20.11.56.jpg` |
 | The same day and a shorter number, which may be a counter | `20061020_2011.jpg`, `20061020_0012.jpg` | `20061020-201154.2011.jpg`, `20061020-201154.0012.jpg` |
 | Nothing but the date | `20061020.jpg`, `20061020_201154.jpg`, `20061020 201154.jpg` | `20061020-201154.jpg` |
@@ -235,7 +236,7 @@ A date at the start of the stem that only repeats the name date is left out, tog
 | The same day and six digits more than one second from the capture time | `20061020_201156_001.jpg` | `20061020-201154.20061020_201156_001.jpg` |
 | A range of days | `20061020-20061022_Wycieczka.jpg` | `20061020-201154.20061020-20061022_Wycieczka.jpg` |
 
-A time one second off still counts as the capture time, because names given by Dropbox Camera Upload can be one second later than the time in the photo; at midnight that time may belong to the neighbouring day (`20061021_000000_x.jpg` captured at 2006-10-20 23:59:59 becomes `20061020-235959.x.jpg`). A stem that starts with another day is kept whole too, so a difference from the capture date remains visible. Dates elsewhere in a name (such as `IMG_20261202_230315.jpg`) are kept unchanged. A name without an extension that holds nothing but the date keeps its stem. Once a file is renamed, a former space is an `_` like any other, so `20061020-201154.20061020_Wakacje.jpg` is then listed as a format fix to `20061020-201154.Wakacje.jpg`.
+A time one second off still counts as the capture time, because names given by Dropbox Camera Upload can be one second later than the time in the photo; at midnight that time may belong to the neighbouring day (`20061021_000000_x.jpg` captured at 2006-10-20 23:59:59 becomes `20061020-235959.x.jpg`). A stem that starts with another day is kept whole too, so a difference from the capture date remains visible. Dates elsewhere in a name (such as `Foto_20261202_230315.jpg`), and `IMG_` with a day alone (`IMG_20061020.jpg`), are kept unchanged. A name without an extension that holds nothing but the date keeps its stem. Once a file is renamed, a former space is an `_` like any other, so `20061020-201154.20061020_Wakacje.jpg` is then listed as a format fix to `20061020-201154.Wakacje.jpg`.
 
 If the name is already taken by another file in the folder (compared case-insensitively) or proposed for another file there, the lowest free suffix is used: `20200512-143015-1.IMG_1234.jpg`. A file whose stem is empty after normalization gets no name.
 

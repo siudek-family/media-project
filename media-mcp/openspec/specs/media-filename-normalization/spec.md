@@ -32,7 +32,7 @@ A file SHALL be a rename candidate only if it is in a dated zone (directly in a 
 
 ### Requirement: Capture date comes from embedded metadata with ordered fallbacks
 
-The capture date SHALL be taken from the first usable tag in this order: EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate`, EXIF `CreateDate`, XMP `DateCreated`, then as fallbacks QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` and PNG `CreationTime`. Filesystem dates SHALL NOT be used. A file without a usable tag SHALL appear in neither list.
+The capture date SHALL be taken from the first usable tag in this order: EXIF `DateTimeOriginal`, QuickTime Keys `CreationDate`, EXIF `CreateDate`, XMP `DateCreated`, QuickTime UserData `DateTimeOriginal`, then as fallbacks QuickTime `CreateDate`, QuickTime `MediaCreateDate`, H.264 `DateTimeOriginal` and PNG `CreationTime`. Filesystem dates SHALL NOT be used. A file without a usable tag SHALL appear in neither list.
 
 #### Scenario: Primary tag wins over fallbacks
 - **WHEN** a candidate has both EXIF `DateTimeOriginal` and XMP `DateCreated` with different values
@@ -46,8 +46,20 @@ The capture date SHALL be taken from the first usable tag in this order: EXIF `D
 - **WHEN** a video has XMP `DateCreated` `2019-08-10` and a valid QuickTime `CreateDate`
 - **THEN** the capture date is taken from QuickTime `CreateDate`
 
+#### Scenario: UserData date corrects a converted video
+- **WHEN** `2019/08/IMG_0927.MP4` has QuickTime `CreateDate` `2020:11:09 11:00:28` and UserData `DateTimeOriginal` `2019:08:10 17:51:36+03:00`, and the configured time zone is `Europe/Warsaw`
+- **THEN** the capture time is 2019-08-10 17:51:36, as written, and the file is proposed as `20190810-175136.IMG_0927.mp4` instead of being reported as misplaced
+
+#### Scenario: Added XMP date precedes the UserData date
+- **WHEN** a video has XMP `DateCreated` `2019-11-10T09:43:11+01:00` and UserData `DateTimeOriginal` `2019:11:10 09:40:00+01:00`
+- **THEN** the capture date is taken from XMP `DateCreated`
+
+#### Scenario: UserData date without a time is skipped
+- **WHEN** a video has UserData `DateTimeOriginal` `2019:08:10` and a valid QuickTime `CreateDate`
+- **THEN** the capture date is taken from QuickTime `CreateDate`
+
 #### Scenario: Fallback used when primary tags are absent
-- **WHEN** a candidate video has no EXIF, Keys or XMP date tags but has QuickTime `MediaCreateDate`
+- **WHEN** a candidate video has no EXIF, Keys, XMP or UserData date tags but has QuickTime `MediaCreateDate`
 - **THEN** the capture date is derived from QuickTime `MediaCreateDate`
 
 #### Scenario: Zero or malformed dates are ignored
@@ -467,12 +479,12 @@ When a file in a dated zone has an extension and nothing remains of its normaliz
 - **THEN** the normalized name of `20261202_230315.jpg` is `20261202-230315-1.jpg`
 
 #### Scenario: Stem date differs from the capture date
-- **WHEN** `2026/12/20261202_230315.jpg` was captured at 2026-12-02 23:03:16
-- **THEN** its normalized name is `20261202-230316.20261202_230315.jpg`
+- **WHEN** `2026/12/20261202_230315.jpg` was captured at 2026-12-02 23:03:17
+- **THEN** its normalized name is `20261202-230317.20261202_230315.jpg`
 
 #### Scenario: Stem with more than the date
-- **WHEN** `2026/12/20261202_230315_001.jpg` or `2026/12/IMG_20261202_230315.jpg` was captured at 2026-12-02 23:03:15
-- **THEN** its normalized name keeps what is not a matching leading date: `20261202-230315.001.jpg` or `20261202-230315.IMG_20261202_230315.jpg`
+- **WHEN** `2026/12/20261202_230315_001.jpg` or `2026/12/Foto_20261202_230315.jpg` was captured at 2026-12-02 23:03:15
+- **THEN** its normalized name keeps what is not a matching leading date: `20261202-230315.001.jpg` or `20261202-230315.Foto_20261202_230315.jpg`
 
 #### Scenario: Name without an extension
 - **WHEN** `2026/12/20261202_230315` was captured at 2026-12-02 23:03:15
@@ -576,15 +588,27 @@ When a matching leading day, in either form, is directly followed by one or more
 
 ### Requirement: A full time after the leading day is left out when it matches
 
-When a matching leading day is followed by separators and exactly 6 digits, the digits and the separators after them SHALL be left out with the day if they equal the `HHmmss` of the name date and end at a separator or the end of the stem; otherwise the stem SHALL be kept, including the day. A number of any other length SHALL be kept as part of the rest, even when it equals part of the time.
+When a leading day is followed by separators and exactly 6 digits, the day, the digits and the separators after them SHALL be left out if the day and the digits as `HHmmss` are within one second of the name date and the digits end at a separator or the end of the stem; otherwise the stem SHALL be kept. A number of any other length SHALL be kept.
 
 #### Scenario: Full time that matches
 - **WHEN** `2006/10/20061020_201154_001.jpg` was captured at 2006-10-20 20:11:54
 - **THEN** its normalized name is `20061020-201154.001.jpg`
 
+#### Scenario: Full time one second off
+- **WHEN** `2006/10/20061020_201155_001.jpg` or `2006/10/20061020_201153_001.jpg` was captured at 2006-10-20 20:11:54
+- **THEN** its normalized name is `20061020-201154.001.jpg`
+
+#### Scenario: Full time one second off across midnight
+- **WHEN** `2006/10/20061021_000000_x.jpg` was captured at 2006-10-20 23:59:59
+- **THEN** its normalized name is `20061020-235959.x.jpg`
+
+#### Scenario: Next day without its time
+- **WHEN** `2006/10/20061021_x.jpg` or `2006/10/20061021_000001_x.jpg` was captured at 2006-10-20 23:59:59
+- **THEN** its normalized name keeps the stem: `20061020-235959.20061021_x.jpg` or `20061020-235959.20061021_000001_x.jpg`
+
 #### Scenario: Full time that differs
-- **WHEN** `2006/10/20061020_201155_001.jpg` was captured at 2006-10-20 20:11:54
-- **THEN** its normalized name is `20061020-201154.20061020_201155_001.jpg`
+- **WHEN** `2006/10/20061020_201156_001.jpg` was captured at 2006-10-20 20:11:54
+- **THEN** its normalized name is `20061020-201154.20061020_201156_001.jpg`
 
 #### Scenario: Full time without a separator after it
 - **WHEN** `2006/10/20061020_201154(0).jpg` or `2006/10/20061020_201155 001.jpg` was captured at 2006-10-20 20:11:54
@@ -625,6 +649,102 @@ A stem that is only the matching day and the matching full time with whitespace 
 #### Scenario: Space between the day and the full time
 - **WHEN** `2026/12/20261202 230315.jpg` was captured at 2026-12-02 23:03:15
 - **THEN** its normalized name is `20261202-230315.jpg`
+
+### Requirement: A leading date and time written by a phone camera or recorder is left out when it matches
+
+A stem that starts with `IMG_yyyyMMdd_HHmmss`, `VID_yyyyMMdd_HHmmss` or `data-yyyy-M-d-H-m-s` (one or two digits per field after the year), with no digit after the seconds, SHALL be judged as if that part were `yyyyMMdd_HHmmss`, including the one-second tolerance. A matching date SHALL be left out with the word before it; a kept stem SHALL stay as written.
+
+#### Scenario: Android camera name that matches
+- **WHEN** `2011/11/IMG_20111116_230041.jpg` was captured at 2011-11-16 23:00:40
+- **THEN** its normalized name is `20111116-230040.jpg`, it is proposed under that name, and `rename_media_file` accepts that name
+
+#### Scenario: Android camera name with more after the time
+- **WHEN** `2011/11/IMG_20111116_230040_HDR.jpg` was captured at 2011-11-16 23:00:40
+- **THEN** its normalized name is `20111116-230040.HDR.jpg`
+
+#### Scenario: Android camera name two seconds off
+- **WHEN** `2011/11/IMG_20111116_230048.jpg` was captured at 2011-11-16 23:00:46
+- **THEN** its normalized name keeps the stem: `20111116-230046.IMG_20111116_230048.jpg`
+
+#### Scenario: Android camera name with a day alone
+- **WHEN** `2011/11/IMG_20111116.jpg` was captured at 2011-11-16 23:00:40
+- **THEN** its normalized name keeps the stem: `20111116-230040.IMG_20111116.jpg`
+
+#### Scenario: Recorder name without leading zeros
+- **WHEN** `2011/11/data-2011-11-6-17-50-58.3gp` was captured at 2011-11-06 17:50:59
+- **THEN** its normalized name is `20111106-175059.3gp`
+
+#### Scenario: Recorder name with seconds followed by a digit
+- **WHEN** `2011/11/data-2011-11-6-17-50-588.3gp` was captured at 2011-11-06 17:50:58
+- **THEN** its normalized name keeps the stem: `20111106-175058.data-2011-11-6-17-50-588.3gp`
+
+#### Scenario: Name renamed with the long stem
+- **WHEN** the index holds `2011/11/20111116-230040.IMG_20111116_230041.jpg` or `2011/11/20111106-175059.data-2011-11-6-17-50-58.3gp`
+- **THEN** it is listed as a format fix with the name `20111116-230040.jpg` or `20111106-175059.3gp`, and `rename_media_file` accepts that rename
+
+### Requirement: A leading date and time written as yyyy-MM-dd HH.mm.ss is left out when it matches
+
+A stem that starts with a date and time written as `yyyy-MM-dd`, one run of whitespace or `_`, and `HH.mm.ss`, with no digit right after the seconds, SHALL be judged as if that part were written `yyyyMMdd_HHmmss`, under the rules for a leading day and a full time after it, including the one-second tolerance. When the stem is kept, it SHALL be kept as it was written.
+
+#### Scenario: Nothing but the matching date and time
+- **WHEN** `2010/08/2010-08-28 17.59.38.jpg` was captured at 2010-08-28 17:59:38
+- **THEN** its normalized name is `20100828-175938.jpg`, it is proposed under that name, and `rename_media_file` accepts that name
+
+#### Scenario: Matching date and time before a camera name
+- **WHEN** `2010/08/2010-08-28 17.59.38_DSCN1111.jpg` was captured at 2010-08-28 17:59:38
+- **THEN** its normalized name is `20100828-175938.DSCN1111.jpg`
+
+#### Scenario: Time one second off
+- **WHEN** `2010/08/2010-08-27 17.19.26.jpg` was captured at 2010-08-27 17:19:25
+- **THEN** its normalized name is `20100827-171925.jpg`
+
+#### Scenario: Time differs by two seconds
+- **WHEN** `2010/08/2010-08-27 17.19.27.jpg` was captured at 2010-08-27 17:19:25
+- **THEN** its normalized name keeps the stem: `20100827-171925.2010-08-27_17.19.27.jpg`
+
+#### Scenario: Day differs from the capture date
+- **WHEN** `2010/08/2010-08-28 17.59.38.jpg` was captured at 2010-08-29 00:10:00
+- **THEN** its normalized name keeps the stem: `20100829-001000.2010-08-28_17.59.38.jpg`
+
+#### Scenario: Date without a time
+- **WHEN** `2010/08/2010-08-28.jpg` or `2010/08/2010-08-28 Wakacje.jpg` was captured at 2010-08-28 17:59:38
+- **THEN** its normalized name keeps the stem: `20100828-175938.2010-08-28.jpg` or `20100828-175938.2010-08-28_Wakacje.jpg`
+
+#### Scenario: Name renamed with the long stem
+- **WHEN** the index holds `2010/08/20100828-175938.2010-08-28_17.59.38.jpg` or `2010/08/20100827-171925.2010-08-27_17.19.26.jpg`
+- **THEN** it is listed as a format fix with the name `20100828-175938.jpg` or `20100827-171925.jpg`, and `rename_media_file` accepts that rename
+
+#### Scenario: Seconds followed by a digit
+- **WHEN** `2010/08/2010-08-28 17.59.385.jpg` was captured at 2010-08-28 17:59:38
+- **THEN** its normalized name keeps the stem: `20100828-175938.2010-08-28_17.59.385.jpg`
+
+### Requirement: A number after a dot that ends a matching leading day is kept as a counter
+
+When a matching leading day, in either form, is directly followed by a `.` and one or more digits that end the stem, the normalized name SHALL use those digits as the stem, without the day and the dot. A dot followed by anything else, or a day that does not match, SHALL keep the stem.
+
+#### Scenario: Counter after a dot
+- **WHEN** `2010/08/20100826.2.JPG` was captured at 2010-08-26 18:35:04
+- **THEN** its normalized name is `20100826-183504.2.jpg`, it is proposed under that name, and `rename_media_file` accepts that name
+
+#### Scenario: Counter after a ddMMyyyy day
+- **WHEN** `2010/08/26082010.3.jpg` was captured at 2010-08-26 18:34:55
+- **THEN** its normalized name is `20100826-183455.3.jpg`
+
+#### Scenario: Text after the dot
+- **WHEN** `2010/08/20100826.DSCN1111.jpg` or `2010/08/20100826.2_kopia.jpg` was captured at 2010-08-26 18:35:04
+- **THEN** its normalized name keeps the stem: `20100826-183504.20100826.DSCN1111.jpg` or `20100826-183504.20100826.2_kopia.jpg`
+
+#### Scenario: Counter after a day that differs
+- **WHEN** `2010/08/20100826.2.jpg` was captured at 2010-08-27 00:10:00
+- **THEN** its normalized name keeps the stem: `20100827-001000.20100826.2.jpg`
+
+#### Scenario: Name renamed with a day before a dot counter
+- **WHEN** the index holds `2010/08/20100826-183504.20100826.2.jpg`
+- **THEN** it is listed as a format fix with the name `20100826-183504.2.jpg`, and `rename_media_file` accepts that rename
+
+#### Scenario: Result is stable
+- **WHEN** the index holds `2010/08/20100826-183504.2.jpg`
+- **THEN** it is not listed in any group
 
 ### Requirement: Candidate lists are available during initial discovery
 
