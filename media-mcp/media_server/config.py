@@ -10,10 +10,9 @@ from media_server.errors import MediaConfigurationError
 from media_server.filesystem import MediaFileService
 from media_server.media_index import MediaIndexConfiguration
 from media_server.media_root import MediaRoot
-from media_server.normalization import LocalTimeCamera
+from media_server.normalization import DEFAULT_TIMEZONE, LocalTimeCamera
 
 CONFIG_PATH: Path = Path(__file__).with_name("config.json")
-DEFAULT_TIMEZONE = "Europe/Warsaw"
 # Accepted keys of the optional "index" object and their defaults, in seconds.
 INDEX_INTERVALS = {"reconcile_interval_seconds": 600.0, "light_pass_interval_seconds": 30.0}
 

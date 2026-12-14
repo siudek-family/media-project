@@ -990,6 +990,60 @@ def test_name_with_a_phone_date_is_proposed_without_it() -> None:
     assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20111116-230040.jpg"]
 
 
+# A leading UTC date and time as OneDrive names iPhone camera uploads
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+IOS_MOMENT = datetime(2013, 1, 21, 16, 2, 39)
+
+IOS_UTC_NAMES = [
+    ("20130121_150239000_iOS.jpg", IOS_MOMENT, WARSAW, "20130121-160239.jpg"),
+    ("20100320_105157000_iOS.jpg", datetime(2010, 3, 20, 11, 51, 57), WARSAW, "20100320-115157.jpg"),
+    ("20130721_150239000_iOS.jpg", datetime(2013, 7, 21, 17, 2, 39), WARSAW, "20130721-170239.jpg"),
+    ("20131231_233000000_iOS.jpg", datetime(2014, 1, 1, 0, 30), WARSAW, "20140101-003000.jpg"),
+    ("20130121_150240000_iOS.jpg", IOS_MOMENT, WARSAW, "20130121-160239.jpg"),
+    ("20130121_150239000_iOS_HDR.jpg", IOS_MOMENT, WARSAW, "20130121-160239.HDR.jpg"),
+    ("20130121_160239000_iOS.jpg", IOS_MOMENT, WARSAW, "20130121-160239.20130121_160239000_iOS.jpg"),
+    ("20130121_150239000_iOS.jpg", datetime(2013, 1, 21, 15, 2, 39), ZoneInfo("UTC"), "20130121-150239.jpg"),
+    ("20130121_150239000_iOS.jpg", datetime(2013, 1, 21, 15, 2, 39), WARSAW, "20130121-150239.20130121_150239000_iOS.jpg"),
+    ("20130121_150239_iOS.jpg", IOS_MOMENT, WARSAW, "20130121-160239.20130121_150239_iOS.jpg"),
+    ("20131321_150239000_iOS.jpg", IOS_MOMENT, WARSAW, "20130121-160239.20131321_150239000_iOS.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "zone", "expected"), IOS_UTC_NAMES)
+def test_ios_utc_date_and_time_that_matches_is_left_out(name: str, moment: datetime, zone: ZoneInfo, expected: str) -> None:
+    assert normalized_name(name, moment, set(), zone) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "zone", "expected"), IOS_UTC_NAMES)
+def test_name_with_an_ios_utc_date_is_stable(name: str, moment: datetime, zone: ZoneInfo, expected: str) -> None:
+    proposed = normalized_name(name, moment, set(), zone)
+    assert find_format_fixes([f"{moment:%Y/%m}/{proposed}"], zone=zone) == CandidateLists()
+
+
+def test_name_renamed_with_an_ios_utc_date_is_a_format_fix() -> None:
+    path = "2013/01/20130121-160239.150239000_iOS.jpg"
+    assert find_format_fixes([path]).format_fixes == []
+    path = "2013/01/20130121-160239.20130121_150239000_iOS.jpg"
+    assert find_format_fixes([path], zone=WARSAW).format_fixes == [FormatFix(path, "20130121-160239.jpg")]
+    rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]}, WARSAW)
+    assert rule is not None and rule.accepts("20130121-160239.jpg")
+
+
+def test_name_with_an_ios_utc_date_is_proposed_in_the_given_zone() -> None:
+    path = "2013/01/20130121_150239000_iOS.jpg"
+    lists = build_lists([path], _lookup({path: IOS_MOMENT}), zone=WARSAW)
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20130121-160239.jpg"]
+    utc = build_lists([path], _lookup({path: IOS_MOMENT}), zone=ZoneInfo("UTC"))
+    assert [proposal.proposed_name for proposal in utc.rename_candidates] == ["20130121-160239.20130121_150239000_iOS.jpg"]
+
+
+def test_name_rule_for_a_name_with_an_ios_utc_date() -> None:
+    path = "2013/01/20130121_150239000_iOS.jpg"
+    rule = required_name(path, lambda: CaptureDate(IOS_MOMENT, "ExifIFD:DateTimeOriginal"), lambda: {path.rsplit("/", 1)[1]}, WARSAW)
+    assert rule is not None and rule.expected == "20130121-160239.jpg"
+
+
 def test_name_with_a_dashed_date_is_proposed_without_it() -> None:
     path = "2010/08/2010-08-28 17.59.38.jpg"
     lists = build_lists([path], _lookup({path: DROPBOX_MOMENT}))

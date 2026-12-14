@@ -216,7 +216,7 @@ The **normalized name** is the date in 24-hour form, a dot, the normalized stem 
 
 So `2006/10/Obraz 002 .JPG` captured at 2006-10-19 08:22:40 becomes `20061019-082240.Obraz_002.jpg`.
 
-A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators, but a counter in parentheses right after the day, or digits after a dot that end the stem, are kept without the day and the parentheses or dot. The day may be written as `yyyyMMdd` or `ddMMyyyy`, and a day and time as `yyyy-MM-dd HH.mm.ss` (as Dropbox Camera Upload names photos), `IMG_yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss` (as Android cameras do) or `data-yyyy-M-d-H-mm-ss` (as some phone recorders do, without leading zeros), each judged like `yyyyMMdd_HHmmss` and kept as written when it does not match. For files captured at 2006-10-20 20:11:54:
+A date at the start of the stem that only repeats the name date is left out, together with the separators after it. Only `_` and `-` are separators, but a counter in parentheses right after the day, or digits after a dot that end the stem, are kept without the day and the parentheses or dot. The day may be written as `yyyyMMdd` or `ddMMyyyy`, and a day and time as `yyyy-MM-dd HH.mm.ss` (as Dropbox Camera Upload names photos), `IMG_yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss` (as Android cameras do) or `data-yyyy-M-d-H-mm-ss` (as some phone recorders do, without leading zeros), each judged like `yyyyMMdd_HHmmss` and kept as written when it does not match. A leading `yyyyMMdd_HHmmssfff_iOS` (as OneDrive names iPhone camera uploads) is a UTC time: it is converted to the configured `timezone` first, then judged the same way. For files captured at 2006-10-20 20:11:54:
 
 | Stem starts with | Original name | Normalized name |
 | --- | --- | --- |
@@ -229,6 +229,7 @@ A date at the start of the stem that only repeats the name date is left out, tog
 | The same day and full time (`HHmmss`), or a time up to three seconds later or one second earlier | `20061020_201154_001.jpg`, `20061020_201157_001.jpg`, `20061020_201153_001.jpg` | `20061020-201154.001.jpg` |
 | The same day and time written as `yyyy-MM-dd HH.mm.ss` | `2006-10-20 20.11.54.jpg`, `2006-10-20 20.11.54_DSCN1111.jpg` | `20061020-201154.jpg`, `20061020-201154.DSCN1111.jpg` |
 | The same day and time written as `IMG_yyyyMMdd_HHmmss`, `VID_yyyyMMdd_HHmmss` or `data-yyyy-M-d-H-mm-ss` | `IMG_20061020_201154.jpg`, `VID_20061020_201155_HDR.mp4`, `data-2006-10-20-20-11-54.3gp` | `20061020-201154.jpg`, `20061020-201154.HDR.mp4`, `20061020-201154.3gp` |
+| The same day and time in UTC written as `yyyyMMdd_HHmmssfff_iOS` (Europe/Warsaw, UTC+2 in October) | `20061020_181154000_iOS.jpg`, `20061020_181154000_iOS_HDR.jpg` | `20061020-201154.jpg`, `20061020-201154.HDR.jpg` |
 | A day and time written as `yyyy-MM-dd HH.mm.ss` more than three seconds later or one second earlier than the capture time | `2006-10-20 20.11.58.jpg` | `20061020-201154.2006-10-20_20.11.58.jpg` |
 | The same day and a shorter number, which may be a counter | `20061020_2011.jpg`, `20061020_0012.jpg` | `20061020-201154.2011.jpg`, `20061020-201154.0012.jpg` |
 | Nothing but the date | `20061020.jpg`, `20061020_201154.jpg`, `20061020 201154.jpg` | `20061020-201154.jpg` |
