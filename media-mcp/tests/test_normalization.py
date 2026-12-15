@@ -1137,3 +1137,44 @@ def test_name_with_a_windows_phone_day_is_proposed_with_the_counter() -> None:
     path = "2013/03/WP_20130319_001.jpg"
     lists = build_lists([path], _lookup({path: WP_MOMENT}))
     assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20130319-093616.001.jpg"]
+
+
+# A leading day and time as Windows Phone Smart Shoot saves its combined photos
+
+SMART_SHOOT_MOMENT = datetime(2013, 7, 27, 16, 59, 47)
+
+SMART_SHOOT_NAMES = [
+    ("WP_20130727_17_00_11_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.SmartShoot.jpg"),
+    ("WP_20130727_16_59_46_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.SmartShoot.jpg"),
+    ("WP_20130727_17_00_47_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.SmartShoot.jpg"),
+    ("WP_20130727_17_00_11_SmartShoot_2.jpg", SMART_SHOOT_MOMENT, "20130727-165947.SmartShoot_2.jpg"),
+    ("WP_20130727_17_00_48_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130727_17_00_48_SmartShoot.jpg"),
+    ("WP_20130727_16_59_45_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130727_16_59_45_SmartShoot.jpg"),
+    ("WP_20130728_17_00_11_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130728_17_00_11_SmartShoot.jpg"),
+    ("WP_20130727_17_00_11_Pro.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130727_17_00_11_Pro.jpg"),
+    ("WP_20130727_25_00_11_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130727_25_00_11_SmartShoot.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), SMART_SHOOT_NAMES)
+def test_smart_shoot_time_up_to_a_minute_later_leaves_smart_shoot(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), SMART_SHOOT_NAMES)
+def test_name_with_a_smart_shoot_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+def test_name_renamed_with_a_smart_shoot_time_is_a_format_fix() -> None:
+    path = "2013/07/20130727-165947.WP_20130727_17_00_11_SmartShoot.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20130727-165947.SmartShoot.jpg")]
+    rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]})
+    assert rule is not None and rule.accepts("20130727-165947.SmartShoot.jpg")
+
+
+def test_two_smart_shoot_photos_of_one_second_get_a_suffix() -> None:
+    paths = ["2013/07/WP_20130727_17_00_11_SmartShoot.jpg", "2013/07/WP_20130727_17_00_20_SmartShoot.jpg"]
+    lists = build_lists(paths, _lookup(dict.fromkeys(paths, SMART_SHOOT_MOMENT)))
+    names = sorted(proposal.proposed_name for proposal in lists.rename_candidates)
+    assert names == ["20130727-165947-1.SmartShoot.jpg", "20130727-165947.SmartShoot.jpg"]
