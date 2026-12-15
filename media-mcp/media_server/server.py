@@ -230,7 +230,8 @@ def get_rename_candidates() -> str:
     2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg, and so do IMG_ or VID_yyyyMMdd_HHmmss and data-yyyy-M-d-H-mm-ss:
     IMG_20061020_201154.jpg becomes 20061020-201154.jpg; yyyyMMdd_HHmmssfff_iOS is a UTC time converted to the configured time
     zone first; WP_yyyyMMdd_nnn keeps only the counter: WP_20061020_001.jpg becomes 20061020-201154.001.jpg;
-    WP_yyyyMMdd_HH_mm_ss_SmartShoot up to a minute later keeps only SmartShoot; a full time up to
+    WP_yyyyMMdd_HH_mm_ss_SmartShoot up to a minute later keeps only SmartShoot; nnn_d-d.M.yyyy_title keeps only the counter
+    nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a full time up to
     3 s later or 1 s earlier still counts as the same) for up to 100
     files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool; list up to 100
     files whose date is not allowed in their folder; and list

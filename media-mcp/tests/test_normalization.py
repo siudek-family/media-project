@@ -1178,3 +1178,45 @@ def test_two_smart_shoot_photos_of_one_second_get_a_suffix() -> None:
     lists = build_lists(paths, _lookup(dict.fromkeys(paths, SMART_SHOOT_MOMENT)))
     names = sorted(proposal.proposed_name for proposal in lists.rename_candidates)
     assert names == ["20130727-165947-1.SmartShoot.jpg", "20130727-165947.SmartShoot.jpg"]
+
+
+# A counter, a day or range of days and a title, as album exports name photos
+
+ALBUM_MOMENT = datetime(2014, 8, 16, 13, 3, 20)
+
+ALBUM_NAMES = [
+    ("001_15-17.08.2014_Kazimierz.jpg", ALBUM_MOMENT, "20140816-130320.001.jpg"),
+    ("001_15-17.08.2014_Kazimierz.jpg", datetime(2014, 8, 15, 13, 39, 49), "20140815-133949.001.jpg"),
+    ("001_15-17.08.2014_Kazimierz.jpg", datetime(2014, 8, 17, 23, 59, 59), "20140817-235959.001.jpg"),
+    ("001_16.8.2014.jpg", ALBUM_MOMENT, "20140816-130320.001.jpg"),
+    ("001_16.08.2014_Wycieczka Kazimierz.jpg", ALBUM_MOMENT, "20140816-130320.001.jpg"),
+    ("001_15-17.08.2014_Kazimierz.jpg", datetime(2014, 8, 18, 9, 0, 0), "20140818-090000.001_15-17.08.2014_Kazimierz.jpg"),
+    ("001_15-17.08.2014_Kazimierz.jpg", datetime(2014, 8, 14, 9, 0, 0), "20140814-090000.001_15-17.08.2014_Kazimierz.jpg"),
+    ("001_15-17.08.2013_Kazimierz.jpg", ALBUM_MOMENT, "20140816-130320.001_15-17.08.2013_Kazimierz.jpg"),
+    ("001_15-32.08.2014_Kazimierz.jpg", ALBUM_MOMENT, "20140816-130320.001_15-32.08.2014_Kazimierz.jpg"),
+    ("001_15-17.08.2014Kazimierz.jpg", ALBUM_MOMENT, "20140816-130320.001_15-17.08.2014Kazimierz.jpg"),
+    ("Kazimierz_15-17.08.2014.jpg", ALBUM_MOMENT, "20140816-130320.Kazimierz_15-17.08.2014.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), ALBUM_NAMES)
+def test_album_counter_with_a_matching_day_range_keeps_the_counter(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), ALBUM_NAMES)
+def test_name_with_an_album_day_range_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+def test_name_renamed_with_an_album_day_range_is_a_format_fix() -> None:
+    path = "2014/08/Wycieczka Kazimierz/20140815-133949.001_15-17.08.2014_Kazimierz.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20140815-133949.001.jpg")]
+    rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]})
+    assert rule is not None and rule.accepts("20140815-133949.001.jpg")
+
+
+def test_album_name_in_an_event_folder_is_proposed_with_the_counter() -> None:
+    path = "2014/08/Wycieczka Kazimierz/014_15-17.08.2014_Kazimierz.jpg"
+    lists = build_lists([path], _lookup({path: ALBUM_MOMENT}))
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20140816-130320.014.jpg"]

@@ -11,7 +11,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -65,6 +65,9 @@ _SMART_SHOOT = re.compile(r"WP_([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_(SmartShoot
 # combined, up to a minute later.
 _SMART_SHOOT_TOLERANCE = (-1, 60)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
+# A counter, a day or a range of days in one month written d[-d].M.yyyy, and a title, as album exports name photos
+# (001_15-17.08.2014_Kazimierz).
+_DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
 
@@ -302,7 +305,19 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
 
     A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
     the next or the previous one: `20061020_201157_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
+
+    A counter followed by `_`, a day or a range of days in one month written `d[-d].M.yyyy` and optionally `_` and a title
+    keeps only the counter when the day of `moment` is in that range: `001_15-17.08.2014_Kazimierz` becomes `001` on
+    2014-08-16.
     """
+    if (album := _DATED_ALBUM.fullmatch(stem)) is not None:
+        counter, first, last, month, year = album.group(1, 2, 3, 4, 5)
+        try:
+            start = date(int(year), int(month), int(first))
+            end = date(int(year), int(month), int(last or first))
+        except ValueError:
+            return stem
+        return counter if start <= moment.date() <= end else stem
     if (utc := _UTC_DATE_FORM.fullmatch(stem)) is not None:
         try:
             written = datetime.strptime("".join(utc.group(1, 2, 3, 4, 5, 6)), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
