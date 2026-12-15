@@ -44,14 +44,15 @@ _DOT_COUNTER = re.compile(r"\.([0-9]+)")
 # up to three seconds later than the capture time, and a phone recorder wrote one a second earlier.
 _TIME_TOLERANCE = (-1, 0, 1, 2, 3)
 # Leading dates and times in other forms, each with year, month, day, hour, minute, second and the rest of the stem: as
-# Dropbox Camera Upload (yyyy-MM-dd HH.mm.ss), Android cameras (IMG_ or VID_yyyyMMdd_HHmmss) and phone recorders
-# (data-yyyy-M-d-H-mm-ss, fields without leading zeros) write them.
+# Dropbox Camera Upload (yyyy-MM-dd HH.mm.ss), Android cameras (IMG_ or VID_yyyyMMdd_HHmmss), phone recorders
+# (data-yyyy-M-d-H-mm-ss, fields without leading zeros) and some photo exports (yyyyMMdd HH.mm.ss) write them.
 _OTHER_DATE_FORMS = tuple(
     re.compile(pattern, re.DOTALL)
     for pattern in (
         r"([0-9]{4})-([0-9]{2})-([0-9]{2})[\s_]+([0-9]{2})\.([0-9]{2})\.([0-9]{2})(?![0-9])(.*)",
         r"(?:IMG|VID)_([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])(.*)",
         r"data-([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})(?![0-9])(.*)",
+        r"([0-9]{4})([0-9]{2})([0-9]{2})[\s_]+([0-9]{2})\.([0-9]{2})\.([0-9]{2})(?![0-9])(.*)",
     )
 )
 # A leading UTC date and time with milliseconds as OneDrive names iPhone camera uploads (yyyyMMdd_HHmmssfff_iOS), and the
@@ -64,6 +65,14 @@ _SMART_SHOOT = re.compile(r"WP_([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_(SmartShoot
 # Seconds a Smart Shoot name time may be before and after the capture time: the photo is saved after the burst is
 # combined, up to a minute later.
 _SMART_SHOOT_TOLERANCE = (-1, 60)
+# A leading day and time as the Lumia Camera app names photos taken in a mode (yyyyMMdd_HH_mm_ss_Selfie, _Pro or _Smart),
+# and the rest of the stem from the mode on.
+_CAMERA_MODE = re.compile(r"([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Selfie|Pro|Smart)(?![A-Za-z]).*)", re.DOTALL)
+# Seconds a camera mode name time may be before and after the capture time: the app saves the photo after processing it,
+# up to two minutes later.
+_CAMERA_MODE_TOLERANCE = (-1, 120)
+# A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1).
+_COPY_MARKER = re.compile(r"(.*\S)\s+[0-9]+", re.DOTALL)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
 # A counter, a day or a range of days in one month written d[-d].M.yyyy, and a title, as album exports name photos
 # (001_15-17.08.2014_Kazimierz).
@@ -301,7 +310,10 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     `20130121_150239000_iOS` becomes nothing at 2013-01-21 16:02:39 in Europe/Warsaw. A leading `WP_yyyyMMdd_nnn` is
     judged as `yyyyMMdd_nnn`, so only the counter is kept: `WP_20061020_001` becomes `001`. A leading
     `WP_yyyyMMdd_HH_mm_ss_SmartShoot` is left out down to `SmartShoot` when its time is from one second before `moment`
-    to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54.
+    to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54. Likewise a leading
+    `yyyyMMdd_HH_mm_ss_` before `Selfie`, `Pro` or `Smart` is left out when its time is from one second before `moment` to
+    two minutes after it: `20061020_20_13_10_Selfie` becomes `Selfie` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
+    judged as `yyyyMMdd_HHmmss`: `20061020 20.11.54` becomes nothing.
 
     A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
     the next or the previous one: `20061020_201157_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
@@ -326,14 +338,14 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
         compact = f"{written.astimezone(zone):%Y%m%d_%H%M%S}" + utc.group(7)
         shortened = without_matching_date(compact, moment, zone)
         return stem if shortened == compact else shortened
-    if (smart := _SMART_SHOOT.fullmatch(stem)) is not None:
-        try:
-            written = datetime.strptime(smart.group(1), "%Y%m%d_%H_%M_%S")
-        except ValueError:
-            return stem
-        earliest, latest = _SMART_SHOOT_TOLERANCE
-        late = (written - moment.replace(tzinfo=None)).total_seconds()
-        return smart.group(2) if earliest <= late <= latest else stem
+    for pattern, (earliest, latest) in ((_SMART_SHOOT, _SMART_SHOOT_TOLERANCE), (_CAMERA_MODE, _CAMERA_MODE_TOLERANCE)):
+        if (saved := pattern.fullmatch(stem)) is not None:
+            try:
+                written = datetime.strptime(saved.group(1), "%Y%m%d_%H_%M_%S")
+            except ValueError:
+                return stem
+            late = (written - moment.replace(tzinfo=None)).total_seconds()
+            return saved.group(2) if earliest <= late <= latest else stem
     if (phone := _WINDOWS_PHONE_DAY.fullmatch(stem)) is not None:
         shortened = without_matching_date(phone.group(1), moment, zone)
         return stem if shortened == phone.group(1) else shortened
@@ -382,7 +394,9 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
 
     A leading date in the stem that only repeats the name date is left out (`without_matching_date`). When nothing else
     remains, the name has no stem: `20261202_230315.JPG` becomes `20261202-230315.jpg`. Without an extension such a stem
-    stays, since a bare prefix would not be a prefixed name. `taken` holds case-folded names of the other files in the
+    stays, since a bare prefix would not be a prefixed name. A copy marker that ends the stem (whitespace and digits) is
+    left out together with such a date, unless nothing else would remain: `20141026_006 1.jpg` becomes
+    `20141026-094654-1.006.jpg` next to `20141026-094654.006.jpg`. `taken` holds case-folded names of the other files in the
     folder. `zone` is the time zone of `moment`, for leading dates written in UTC. None when the stem is empty after
     normalization.
     """
@@ -393,6 +407,11 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     prefix = f"{moment:%Y%m%d-%H%M%S}"
     # Before whitespace becomes `_`, since a space does not separate a date from the rest of the name.
     remainder = without_matching_date(stem, moment, zone)
+    if (copy := _COPY_MARKER.fullmatch(stem)) is not None:
+        # A copy of a file whose leading date is left out gets the original's name, and with it the next free -N suffix.
+        unmarked = without_matching_date(copy.group(1), moment, zone)
+        if unmarked and unmarked != copy.group(1):
+            remainder = unmarked
     rest = suffix.lower() if suffix and not remainder else f".{_WHITESPACE.sub('_', remainder or stem)}{suffix.lower()}"
     proposal, counter = f"{prefix}{rest}", 0
     while proposal.casefold() in taken:

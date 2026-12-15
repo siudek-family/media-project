@@ -1220,3 +1220,109 @@ def test_album_name_in_an_event_folder_is_proposed_with_the_counter() -> None:
     path = "2014/08/Wycieczka Kazimierz/014_15-17.08.2014_Kazimierz.jpg"
     lists = build_lists([path], _lookup({path: ALBUM_MOMENT}))
     assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20140816-130320.014.jpg"]
+
+
+# A leading day and time as the Lumia Camera app names photos taken in a mode
+
+MODE_MOMENT = datetime(2014, 10, 23, 21, 1, 52)
+
+CAMERA_MODE_NAMES = [
+    ("20141023_21_02_02_Selfie.jpg", MODE_MOMENT, "20141023-210152.Selfie.jpg"),
+    ("20141023_21_30_36_Selfie.jpg", datetime(2014, 10, 23, 21, 29, 4), "20141023-212904.Selfie.jpg"),
+    ("20141025_12_48_02_Smart.jpg", datetime(2014, 10, 25, 12, 47, 58), "20141025-124758.Smart.jpg"),
+    ("20141025_12_48_56_Pro.jpg", datetime(2014, 10, 25, 12, 48, 54), "20141025-124854.Pro.jpg"),
+    ("20141023_21_03_52_Selfie.jpg", MODE_MOMENT, "20141023-210152.Selfie.jpg"),
+    ("20141023_21_01_51_Selfie.jpg", MODE_MOMENT, "20141023-210152.Selfie.jpg"),
+    ("20141023_21_02_02_Selfie_2.jpg", MODE_MOMENT, "20141023-210152.Selfie_2.jpg"),
+    ("20141023_21_03_53_Selfie.jpg", MODE_MOMENT, "20141023-210152.20141023_21_03_53_Selfie.jpg"),
+    ("20141023_21_01_50_Selfie.jpg", MODE_MOMENT, "20141023-210152.20141023_21_01_50_Selfie.jpg"),
+    ("20141025_12_14_48_Selfie.jpg", datetime(2014, 10, 25, 11, 10, 18), "20141025-111018.20141025_12_14_48_Selfie.jpg"),
+    ("20141024_21_02_02_Selfie.jpg", MODE_MOMENT, "20141023-210152.20141024_21_02_02_Selfie.jpg"),
+    ("20141023_21_02_02_Selfies.jpg", MODE_MOMENT, "20141023-210152.21_02_02_Selfies.jpg"),
+    ("20141023_21_02_02_Panorama.jpg", MODE_MOMENT, "20141023-210152.21_02_02_Panorama.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), CAMERA_MODE_NAMES)
+def test_camera_mode_time_up_to_two_minutes_later_leaves_the_mode(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), CAMERA_MODE_NAMES)
+def test_name_with_a_camera_mode_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+def test_name_renamed_with_a_camera_mode_time_is_a_format_fix() -> None:
+    path = "2014/10/20141023-210152.20141023_21_02_02_Selfie.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20141023-210152.Selfie.jpg")]
+    rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]})
+    assert rule is not None and rule.accepts("20141023-210152.Selfie.jpg")
+
+
+def test_two_camera_mode_photos_of_one_second_get_a_suffix() -> None:
+    paths = ["2014/10/20141023_21_31_18_Selfie.jpg", "2014/10/20141023_21_31_30_Selfie.jpg"]
+    lists = build_lists(paths, _lookup(dict.fromkeys(paths, datetime(2014, 10, 23, 21, 31, 3))))
+    names = sorted(proposal.proposed_name for proposal in lists.rename_candidates)
+    assert names == ["20141023-213103-1.Selfie.jpg", "20141023-213103.Selfie.jpg"]
+
+
+# A day and time written yyyyMMdd HH.mm.ss
+
+SPACED_TIME_NAMES = [
+    ("20131031 19.46.52.jpg", datetime(2013, 10, 31, 19, 46, 51), "20131031-194651.jpg"),
+    ("20131113 21.04.14.jpg", datetime(2013, 11, 13, 21, 4, 14), "20131113-210414.jpg"),
+    ("20131113 21.04.14_DSCN1111.jpg", datetime(2013, 11, 13, 21, 4, 14), "20131113-210414.DSCN1111.jpg"),
+    ("20131031 19.46.58.jpg", datetime(2013, 10, 31, 19, 46, 51), "20131031-194651.20131031_19.46.58.jpg"),
+    ("20131030 19.46.52.jpg", datetime(2013, 10, 31, 19, 46, 51), "20131031-194651.20131030_19.46.52.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), SPACED_TIME_NAMES)
+def test_day_and_time_with_dots_after_a_space_count_as_the_compact_form(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), SPACED_TIME_NAMES)
+def test_name_with_a_spaced_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+def test_name_renamed_with_a_spaced_time_is_a_format_fix() -> None:
+    path = "2013/10/20131031-194651.20131031_19.46.52.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20131031-194651.jpg")]
+
+
+# A copy marker after a leading date
+
+COPY_MOMENT = datetime(2014, 10, 26, 9, 46, 54)
+
+COPY_NAMES = [
+    ("20141026_006 1.jpg", COPY_MOMENT, {"20141026-094654.006.jpg"}, "20141026-094654-1.006.jpg"),
+    ("20141026_006 1.jpg", COPY_MOMENT, set(), "20141026-094654.006.jpg"),
+    ("20141026_006  12.jpg", COPY_MOMENT, set(), "20141026-094654.006.jpg"),
+    ("20141026_07_44_23_Pro 1.jpg", datetime(2014, 10, 26, 7, 44, 22), {"20141026-074422.pro.jpg"}, "20141026-074422-1.Pro.jpg"),
+    ("20141025_006 1.jpg", COPY_MOMENT, set(), "20141026-094654.20141025_006_1.jpg"),
+    ("Wakacje 1.jpg", COPY_MOMENT, set(), "20141026-094654.Wakacje_1.jpg"),
+    ("20141026 1.jpg", COPY_MOMENT, set(), "20141026-094654.20141026_1.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "taken", "expected"), COPY_NAMES)
+def test_copy_marker_is_left_out_with_the_date(name: str, moment: datetime, taken: set[str], expected: str) -> None:
+    assert normalized_name(name, moment, taken) == expected
+
+
+def test_copy_and_original_are_proposed_with_a_suffix() -> None:
+    paths = ["2014/10/20141026_006 1.jpg", "2014/10/20141026_006.jpg"]
+    lists = build_lists(paths, _lookup(dict.fromkeys(paths, COPY_MOMENT)))
+    names = sorted(proposal.proposed_name for proposal in lists.rename_candidates)
+    assert names == ["20141026-094654-1.006.jpg", "20141026-094654.006.jpg"]
+
+
+def test_copy_next_to_a_renamed_original_may_take_the_suffix() -> None:
+    path = "2014/10/20141026_006 1.jpg"
+    rule = required_name(
+        path, lambda: CaptureDate(COPY_MOMENT, "ExifIFD:DateTimeOriginal"), lambda: {"20141026_006 1.jpg", "20141026-094654.006.jpg"}
+    )
+    assert rule is not None and rule.accepts("20141026-094654-1.006.jpg")
