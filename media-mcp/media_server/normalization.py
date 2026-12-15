@@ -58,6 +58,12 @@ _OTHER_DATE_FORMS = tuple(
 # rest of the stem.
 # A leading day and a three-digit counter as Windows Phone cameras name photos (WP_yyyyMMdd_nnn), and the rest of the stem.
 _WINDOWS_PHONE_DAY = re.compile(r"WP_([0-9]{8}_[0-9]{3}(?![0-9]).*)", re.DOTALL)
+# A leading day and time as Windows Phone Smart Shoot saves its combined photos (WP_yyyyMMdd_HH_mm_ss_SmartShoot), and the
+# rest of the stem from SmartShoot on.
+_SMART_SHOOT = re.compile(r"WP_([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_(SmartShoot.*)", re.DOTALL)
+# Seconds a Smart Shoot name time may be before and after the capture time: the photo is saved after the burst is
+# combined, up to a minute later.
+_SMART_SHOOT_TOLERANCE = (-1, 60)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
@@ -290,7 +296,9 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
 
     A leading `yyyyMMdd_HHmmssfff_iOS` is a UTC time: it is converted to `zone` and then judged the same way, so
     `20130121_150239000_iOS` becomes nothing at 2013-01-21 16:02:39 in Europe/Warsaw. A leading `WP_yyyyMMdd_nnn` is
-    judged as `yyyyMMdd_nnn`, so only the counter is kept: `WP_20061020_001` becomes `001`.
+    judged as `yyyyMMdd_nnn`, so only the counter is kept: `WP_20061020_001` becomes `001`. A leading
+    `WP_yyyyMMdd_HH_mm_ss_SmartShoot` is left out down to `SmartShoot` when its time is from one second before `moment`
+    to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54.
 
     A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
     the next or the previous one: `20061020_201157_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
@@ -303,6 +311,14 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
         compact = f"{written.astimezone(zone):%Y%m%d_%H%M%S}" + utc.group(7)
         shortened = without_matching_date(compact, moment, zone)
         return stem if shortened == compact else shortened
+    if (smart := _SMART_SHOOT.fullmatch(stem)) is not None:
+        try:
+            written = datetime.strptime(smart.group(1), "%Y%m%d_%H_%M_%S")
+        except ValueError:
+            return stem
+        earliest, latest = _SMART_SHOOT_TOLERANCE
+        late = (written - moment.replace(tzinfo=None)).total_seconds()
+        return smart.group(2) if earliest <= late <= latest else stem
     if (phone := _WINDOWS_PHONE_DAY.fullmatch(stem)) is not None:
         shortened = without_matching_date(phone.group(1), moment, zone)
         return stem if shortened == phone.group(1) else shortened
