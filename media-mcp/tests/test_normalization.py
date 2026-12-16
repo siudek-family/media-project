@@ -1034,14 +1034,66 @@ def test_name_with_an_ios_utc_date_is_proposed_in_the_given_zone() -> None:
     path = "2013/01/20130121_150239000_iOS.jpg"
     lists = build_lists([path], _lookup({path: IOS_MOMENT}), zone=WARSAW)
     assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20130121-160239.jpg"]
-    utc = build_lists([path], _lookup({path: IOS_MOMENT}), zone=ZoneInfo("UTC"))
-    assert [proposal.proposed_name for proposal in utc.rename_candidates] == ["20130121-160239.20130121_150239000_iOS.jpg"]
+    later = datetime(2013, 1, 21, 16, 12, 39)
+    utc = build_lists([path], _lookup({path: later}), zone=ZoneInfo("UTC"))
+    assert [proposal.proposed_name for proposal in utc.rename_candidates] == ["20130121-161239.20130121_150239000_iOS.jpg"]
 
 
 def test_name_rule_for_a_name_with_an_ios_utc_date() -> None:
     path = "2013/01/20130121_150239000_iOS.jpg"
     rule = required_name(path, lambda: CaptureDate(IOS_MOMENT, "ExifIFD:DateTimeOriginal"), lambda: {path.rsplit("/", 1)[1]}, WARSAW)
     assert rule is not None and rule.expected == "20130121-160239.jpg"
+
+
+# An iPhone that took the time zone it was in
+
+GREEK_MOMENT = datetime(2015, 8, 12, 16, 41, 19)
+
+IOS_OTHER_ZONE_NAMES = [
+    ("20150812_134119217_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
+    ("20150812_134119000_iOS.jpg", datetime(2015, 8, 12, 19, 26, 19), WARSAW, "20150812-192619.jpg"),
+    ("20150812_134119000_iOS.jpg", datetime(2015, 8, 12, 8, 41, 19), WARSAW, "20150812-084119.jpg"),
+    ("20150812_134120000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
+    ("20150812_134122000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
+    ("20150812_134118000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
+    ("20150812_134117000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.20150812_134117000_iOS.jpg"),
+    ("20150812_134123000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.20150812_134123000_iOS.jpg"),
+    ("20150812_134119000_iOS.jpg", datetime(2015, 8, 13, 3, 41, 19), WARSAW, "20150813-034119.jpg"),
+    ("20150812_134119000_iOS.jpg", datetime(2015, 8, 13, 4, 41, 19), WARSAW, "20150813-044119.20150812_134119000_iOS.jpg"),
+    ("20150812_134119000_iOS.jpg", datetime(2015, 8, 12, 1, 41, 19), WARSAW, "20150812-014119.jpg"),
+    ("20150812_134119000_iOS.jpg", datetime(2015, 8, 12, 0, 41, 19), WARSAW, "20150812-004119.20150812_134119000_iOS.jpg"),
+    ("20150812_134119000_iOS.jpg", datetime(2015, 8, 12, 16, 51, 19), WARSAW, "20150812-165119.20150812_134119000_iOS.jpg"),
+    ("20150812_134119000_iOS.jpg", datetime(2015, 8, 12, 13, 41, 19), WARSAW, "20150812-134119.20150812_134119000_iOS.jpg"),
+    ("20150812_134119217_iOS_HDR.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.HDR.jpg"),
+    ("20150812_134119217_iOS.jpg", GREEK_MOMENT, ZoneInfo("UTC"), "20150812-164119.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "zone", "expected"), IOS_OTHER_ZONE_NAMES)
+def test_ios_utc_date_and_time_that_matches_in_another_zone_is_left_out(name: str, moment: datetime, zone: ZoneInfo, expected: str) -> None:
+    assert normalized_name(name, moment, set(), zone) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "zone", "expected"), IOS_OTHER_ZONE_NAMES)
+def test_name_with_an_ios_utc_date_in_another_zone_is_stable(name: str, moment: datetime, zone: ZoneInfo, expected: str) -> None:
+    proposed = normalized_name(name, moment, set(), zone)
+    assert find_format_fixes([f"{moment:%Y/%m}/{proposed}"], zone=zone) == CandidateLists()
+
+
+def test_name_with_an_ios_utc_date_in_another_zone_is_proposed_without_it() -> None:
+    path = "2015/08/Grecja/20150812_134119217_iOS.jpg"
+    lists = build_lists([path], _lookup({path: GREEK_MOMENT}), zone=WARSAW)
+    assert [proposal.proposed_name for proposal in lists.rename_candidates] == ["20150812-164119.jpg"]
+    found = CaptureDate(GREEK_MOMENT, "ExifIFD:DateTimeOriginal")
+    rule = required_name(path, lambda: found, lambda: {"20150812_134119217_iOS.jpg"}, WARSAW)
+    assert rule is not None and rule.accepts("20150812-164119.jpg")
+
+
+def test_name_renamed_with_an_ios_utc_date_in_another_zone_is_a_format_fix() -> None:
+    path = "2015/08/Grecja/20150812-164119.20150812_134119217_iOS.jpg"
+    assert find_format_fixes([path], zone=WARSAW).format_fixes == [FormatFix(path, "20150812-164119.jpg")]
+    rule = required_name(path, lambda: None, lambda: {path.rsplit("/", 1)[1]}, WARSAW)
+    assert rule is not None and rule.accepts("20150812-164119.jpg")
 
 
 def test_name_with_a_dashed_date_is_proposed_without_it() -> None:

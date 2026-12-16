@@ -73,6 +73,11 @@ _CAMERA_MODE = re.compile(r"([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Selfie|Pro
 _CAMERA_MODE_TOLERANCE = (-1, 120)
 # A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1).
 _COPY_MARKER = re.compile(r"(.*\S)\s+[0-9]+", re.DOTALL)
+# Time zone offsets a leading UTC name time may also be judged in when the configured zone does not match: whole quarter
+# hours from UTC-12:00 to UTC+14:00.
+_ZONE_STEP = timedelta(minutes=15)
+_EARLIEST_OFFSET = timedelta(hours=-12)
+_LATEST_OFFSET = timedelta(hours=14)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
 # A counter, a day or a range of days in one month written d[-d].M.yyyy, and a title, as album exports name photos
 # (001_15-17.08.2014_Kazimierz).
@@ -307,7 +312,9 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     nothing is left out, the stem is kept as it was written, not in the compact form, so `IMG_` stays with a day alone.
 
     A leading `yyyyMMdd_HHmmssfff_iOS` is a UTC time: it is converted to `zone` and then judged the same way, so
-    `20130121_150239000_iOS` becomes nothing at 2013-01-21 16:02:39 in Europe/Warsaw. A leading `WP_yyyyMMdd_nnn` is
+    `20130121_150239000_iOS` becomes nothing at 2013-01-21 16:02:39 in Europe/Warsaw. When it does not match there, it is
+    judged at every other offset of whole quarter hours from UTC-12:00 to UTC+14:00, as a phone takes the zone it is in:
+    `20150812_134119217_iOS` becomes nothing at 2015-08-12 16:41:19, UTC+3. A leading `WP_yyyyMMdd_nnn` is
     judged as `yyyyMMdd_nnn`, so only the counter is kept: `WP_20061020_001` becomes `001`. A leading
     `WP_yyyyMMdd_HH_mm_ss_SmartShoot` is left out down to `SmartShoot` when its time is from one second before `moment`
     to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54. Likewise a leading
@@ -337,7 +344,17 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
             return stem
         compact = f"{written.astimezone(zone):%Y%m%d_%H%M%S}" + utc.group(7)
         shortened = without_matching_date(compact, moment, zone)
-        return stem if shortened == compact else shortened
+        if shortened != compact:
+            return shortened
+        # The phone may have been in another zone: try each real offset that the capture time and the tolerance give.
+        naive = written.replace(tzinfo=None)
+        for offset in _TIME_TOLERANCE:
+            difference = moment.replace(tzinfo=None) + timedelta(seconds=offset) - naive
+            if difference and difference % _ZONE_STEP == timedelta(0) and _EARLIEST_OFFSET <= difference <= _LATEST_OFFSET:
+                compact = f"{naive + difference:%Y%m%d_%H%M%S}" + utc.group(7)
+                if (shortened := without_matching_date(compact, moment, zone)) != compact:
+                    return shortened
+        return stem
     for pattern, (earliest, latest) in ((_SMART_SHOOT, _SMART_SHOOT_TOLERANCE), (_CAMERA_MODE, _CAMERA_MODE_TOLERANCE)):
         if (saved := pattern.fullmatch(stem)) is not None:
             try:
