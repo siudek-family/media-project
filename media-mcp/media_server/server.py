@@ -229,7 +229,8 @@ def get_rename_candidates() -> str:
     20061020.2.jpg 20061020-201154.2.jpg; a day and time written yyyy-MM-dd HH.mm.ss count as yyyyMMdd_HHmmss:
     2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg, and so do IMG_ or VID_yyyyMMdd_HHmmss and data-yyyy-M-d-H-mm-ss:
     IMG_20061020_201154.jpg becomes 20061020-201154.jpg; yyyyMMdd_HHmmssfff_iOS is a UTC time converted to the configured time
-    zone first; WP_yyyyMMdd_nnn keeps only the counter: WP_20061020_001.jpg becomes 20061020-201154.001.jpg;
+    zone first, or else to any offset of whole quarter hours from UTC-12:00 to UTC+14:00 that matches; WP_yyyyMMdd_nnn keeps
+    only the counter: WP_20061020_001.jpg becomes 20061020-201154.001.jpg;
     WP_yyyyMMdd_HH_mm_ss_SmartShoot up to a minute later keeps only SmartShoot; yyyyMMdd_HH_mm_ss_Selfie (or _Pro, _Smart)
     up to two minutes later keeps only the mode; yyyyMMdd HH.mm.ss counts as yyyyMMdd_HHmmss; a copy marker such as " 1" at
     the end is left out with such a date: 20141026_006 1.jpg becomes 20141026-094654-1.006.jpg; nnn_d-d.M.yyyy_title keeps only the counter
