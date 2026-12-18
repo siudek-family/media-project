@@ -1164,7 +1164,7 @@ WINDOWS_PHONE_NAMES = [
     ("WP_20130320_001.jpg", WP_MOMENT, "20130319-093616.WP_20130320_001.jpg"),
     ("WP_20130319_0012.jpg", WP_MOMENT, "20130319-093616.WP_20130319_0012.jpg"),
     ("WP_20130319.jpg", WP_MOMENT, "20130319-093616.WP_20130319.jpg"),
-    ("WP_20130319_09_36_16_Pro.jpg", WP_MOMENT, "20130319-093616.WP_20130319_09_36_16_Pro.jpg"),
+    ("WP_20130319_09_36_16_Pro.jpg", WP_MOMENT, "20130319-093616.Pro.jpg"),
 ]
 
 
@@ -1203,7 +1203,7 @@ SMART_SHOOT_NAMES = [
     ("WP_20130727_17_00_48_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130727_17_00_48_SmartShoot.jpg"),
     ("WP_20130727_16_59_45_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130727_16_59_45_SmartShoot.jpg"),
     ("WP_20130728_17_00_11_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130728_17_00_11_SmartShoot.jpg"),
-    ("WP_20130727_17_00_11_Pro.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130727_17_00_11_Pro.jpg"),
+    ("WP_20130727_17_00_11_Pro.jpg", SMART_SHOOT_MOMENT, "20130727-165947.Pro.jpg"),
     ("WP_20130727_25_00_11_SmartShoot.jpg", SMART_SHOOT_MOMENT, "20130727-165947.WP_20130727_25_00_11_SmartShoot.jpg"),
 ]
 
@@ -1287,11 +1287,18 @@ CAMERA_MODE_NAMES = [
     ("20141023_21_01_51_Selfie.jpg", MODE_MOMENT, "20141023-210152.Selfie.jpg"),
     ("20141023_21_02_02_Selfie_2.jpg", MODE_MOMENT, "20141023-210152.Selfie_2.jpg"),
     ("20141023_21_03_53_Selfie.jpg", MODE_MOMENT, "20141023-210152.20141023_21_03_53_Selfie.jpg"),
-    ("20141023_21_01_50_Selfie.jpg", MODE_MOMENT, "20141023-210152.20141023_21_01_50_Selfie.jpg"),
+    ("20141023_21_01_49_Selfie.jpg", MODE_MOMENT, "20141023-210152.Selfie.jpg"),
+    ("20141023_21_01_48_Selfie.jpg", MODE_MOMENT, "20141023-210152.20141023_21_01_48_Selfie.jpg"),
     ("20141025_12_14_48_Selfie.jpg", datetime(2014, 10, 25, 11, 10, 18), "20141025-111018.20141025_12_14_48_Selfie.jpg"),
     ("20141024_21_02_02_Selfie.jpg", MODE_MOMENT, "20141023-210152.20141024_21_02_02_Selfie.jpg"),
     ("20141023_21_02_02_Selfies.jpg", MODE_MOMENT, "20141023-210152.21_02_02_Selfies.jpg"),
     ("20141023_21_02_02_Panorama.jpg", MODE_MOMENT, "20141023-210152.21_02_02_Panorama.jpg"),
+    ("WP_20141023_21_02_02_Pro.jpg", MODE_MOMENT, "20141023-210152.Pro.jpg"),
+    ("20160615_14_41_25_Pro.jpg", datetime(2016, 6, 15, 14, 41, 28), "20160615-144128.Pro.jpg"),
+    ("WP_20141023_21_01_51_Selfie.jpg", MODE_MOMENT, "20141023-210152.Selfie.jpg"),
+    ("WP_20141023_21_03_53_Pro.jpg", MODE_MOMENT, "20141023-210152.WP_20141023_21_03_53_Pro.jpg"),
+    ("WP_20141024_21_02_02_Pro.jpg", MODE_MOMENT, "20141023-210152.WP_20141024_21_02_02_Pro.jpg"),
+    ("WP_20141023_21_02_02_Panorama.jpg", MODE_MOMENT, "20141023-210152.WP_20141023_21_02_02_Panorama.jpg"),
 ]
 
 
@@ -1317,6 +1324,16 @@ def test_two_camera_mode_photos_of_one_second_get_a_suffix() -> None:
     lists = build_lists(paths, _lookup(dict.fromkeys(paths, datetime(2014, 10, 23, 21, 31, 3))))
     names = sorted(proposal.proposed_name for proposal in lists.rename_candidates)
     assert names == ["20141023-213103-1.Selfie.jpg", "20141023-213103.Selfie.jpg"]
+
+
+def test_phone_copy_of_a_camera_mode_photo_gets_a_suffix_next_to_the_renamed_one() -> None:
+    folder = {"20160426-142146.pro.jpg"}
+    assert normalized_name("WP_20160426_14_21_45_Pro.jpg", datetime(2016, 4, 26, 14, 21, 46), folder) == "20160426-142146-1.Pro.jpg"
+
+
+def test_name_renamed_with_a_phone_copy_camera_mode_time_is_a_format_fix() -> None:
+    path = "2016/04/20160426-142146.WP_20160426_14_21_45_Pro.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20160426-142146.Pro.jpg")]
 
 
 # A day and time written yyyyMMdd HH.mm.ss
@@ -1356,6 +1373,12 @@ COPY_NAMES = [
     ("20141026_07_44_23_Pro 1.jpg", datetime(2014, 10, 26, 7, 44, 22), {"20141026-074422.pro.jpg"}, "20141026-074422-1.Pro.jpg"),
     ("20141025_006 1.jpg", COPY_MOMENT, set(), "20141026-094654.20141025_006_1.jpg"),
     ("Wakacje 1.jpg", COPY_MOMENT, set(), "20141026-094654.Wakacje_1.jpg"),
+    ("20141026_006 (2).jpg", COPY_MOMENT, set(), "20141026-094654.006.jpg"),
+    ("20141026_006 (2).jpg", COPY_MOMENT, {"20141026-094654.006.jpg"}, "20141026-094654-1.006.jpg"),
+    ("20141026_09_47_02_Pro (2).jpg", COPY_MOMENT, set(), "20141026-094654.Pro.jpg"),
+    ("20141025_006 (2).jpg", COPY_MOMENT, set(), "20141026-094654.20141025_006_(2).jpg"),
+    ("Wakacje (2).jpg", COPY_MOMENT, set(), "20141026-094654.Wakacje_(2).jpg"),
+    ("20141026_006 (kopia).jpg", COPY_MOMENT, set(), "20141026-094654.006_(kopia).jpg"),
     ("20141026 1.jpg", COPY_MOMENT, set(), "20141026-094654.20141026_1.jpg"),
 ]
 

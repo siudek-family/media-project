@@ -66,13 +66,14 @@ _SMART_SHOOT = re.compile(r"WP_([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_(SmartShoot
 # combined, up to a minute later.
 _SMART_SHOOT_TOLERANCE = (-1, 60)
 # A leading day and time as the Lumia Camera app names photos taken in a mode (yyyyMMdd_HH_mm_ss_Selfie, _Pro or _Smart),
-# and the rest of the stem from the mode on.
-_CAMERA_MODE = re.compile(r"([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Selfie|Pro|Smart)(?![A-Za-z]).*)", re.DOTALL)
+# also after the WP_ prefix of the phone's own copy, and the rest of the stem from the mode on.
+_CAMERA_MODE = re.compile(r"(?:WP_)?([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Selfie|Pro|Smart)(?![A-Za-z]).*)", re.DOTALL)
 # Seconds a camera mode name time may be before and after the capture time: the app saves the photo after processing it,
-# up to two minutes later.
-_CAMERA_MODE_TOLERANCE = (-1, 120)
-# A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1).
-_COPY_MARKER = re.compile(r"(.*\S)\s+[0-9]+", re.DOTALL)
+# up to two minutes later, and the Pro mode sometimes names it up to three seconds before the capture time.
+_CAMERA_MODE_TOLERANCE = (-3, 120)
+# A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1), or
+# whitespace and digits in parentheses, as Windows does (20160308_001 (2)).
+_COPY_MARKER = re.compile(r"(.*\S)\s+(?:[0-9]+|\([0-9]+\))", re.DOTALL)
 # Time zone offsets a leading UTC name time may also be judged in when the configured zone does not match: whole quarter
 # hours from UTC-12:00 to UTC+14:00.
 _ZONE_STEP = timedelta(minutes=15)
@@ -318,8 +319,9 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     judged as `yyyyMMdd_nnn`, so only the counter is kept: `WP_20061020_001` becomes `001`. A leading
     `WP_yyyyMMdd_HH_mm_ss_SmartShoot` is left out down to `SmartShoot` when its time is from one second before `moment`
     to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54. Likewise a leading
-    `yyyyMMdd_HH_mm_ss_` before `Selfie`, `Pro` or `Smart` is left out when its time is from one second before `moment` to
-    two minutes after it: `20061020_20_13_10_Selfie` becomes `Selfie` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
+    `yyyyMMdd_HH_mm_ss_` before `Selfie`, `Pro` or `Smart`, with or without `WP_` in front, is left out when its time is from
+    three seconds before `moment` to two minutes after it: `20061020_20_13_10_Selfie` and `WP_20061020_20_13_10_Selfie` become
+    `Selfie` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
     judged as `yyyyMMdd_HHmmss`: `20061020 20.11.54` becomes nothing.
 
     A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
@@ -411,11 +413,11 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
 
     A leading date in the stem that only repeats the name date is left out (`without_matching_date`). When nothing else
     remains, the name has no stem: `20261202_230315.JPG` becomes `20261202-230315.jpg`. Without an extension such a stem
-    stays, since a bare prefix would not be a prefixed name. A copy marker that ends the stem (whitespace and digits) is
-    left out together with such a date, unless nothing else would remain: `20141026_006 1.jpg` becomes
-    `20141026-094654-1.006.jpg` next to `20141026-094654.006.jpg`. `taken` holds case-folded names of the other files in the
-    folder. `zone` is the time zone of `moment`, for leading dates written in UTC. None when the stem is empty after
-    normalization.
+    stays, since a bare prefix would not be a prefixed name. A copy marker that ends the stem (whitespace and digits, or
+    whitespace and digits in parentheses) is left out together with such a date, unless nothing else would remain:
+    `20141026_006 1.jpg` and `20141026_006 (2).jpg` become `20141026-094654-1.006.jpg` next to `20141026-094654.006.jpg`.
+    `taken` holds case-folded names of the other files in the folder. `zone` is the time zone of `moment`, for leading
+    dates written in UTC. None when the stem is empty after normalization.
     """
     suffix = PurePosixPath(name).suffix
     stem = _repaired_stem(name[: len(name) - len(suffix)])
