@@ -17,3 +17,7 @@ A stem that is only a day `yyyyMMdd`, `_` and a time `HH_mm_ss` SHALL be left ou
 #### Scenario: More text after the time
 - **WHEN** `2016/12/20161203_14_29_48_x.jpg` was captured at 2016-12-03 14:29:51
 - **THEN** its normalized name is `20161203-142951.14_29_48_x.jpg`
+
+#### Scenario: Copy of a photo without a mode
+- **WHEN** `2016/12/20161203_14_29_48 1.jpg` was captured at 2016-12-03 14:29:51
+- **THEN** its normalized name keeps the stem: `20161203-142951.20161203_14_29_48_1.jpg`

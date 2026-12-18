@@ -1447,9 +1447,14 @@ LUMIA_TIME_NAMES = [
     ("20161203_14_29_48_x.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.14_29_48_x.jpg"),
     ("20161203_14_29_61.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.20161203_14_29_61.jpg"),
 ]
+# A copy keeps its stem, as other copies whose stem would be empty do.
+LUMIA_TIME_COPIES = [
+    ("20161203_14_29_48 1.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.20161203_14_29_48_1.jpg"),
+    ("20161203_14_29_48 (2).jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.20161203_14_29_48_(2).jpg"),
+]
 
 
-@pytest.mark.parametrize(("name", "moment", "expected"), LUMIA_TIME_NAMES)
+@pytest.mark.parametrize(("name", "moment", "expected"), LUMIA_TIME_NAMES + LUMIA_TIME_COPIES)
 def test_lumia_time_without_a_mode_is_left_out_in_the_camera_mode_window(name: str, moment: datetime, expected: str) -> None:
     assert normalized_name(name, moment, set()) == expected
 

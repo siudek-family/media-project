@@ -74,6 +74,8 @@ _CAMERA_MODE_TOLERANCE = (-4, 120)
 # A stem of only the day and time as the Lumia Camera app names a photo without a camera mode (yyyyMMdd_HH_mm_ss); it
 # is judged with the camera mode window.
 _CAMERA_TIME = re.compile(r"[0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2}")
+# Such a stem with a copy marker after it, which is kept whole like other copies whose stem would be empty.
+_CAMERA_TIME_COPY = re.compile(r"[0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2}(?:\s+[0-9]+|\s*\([0-9]+\))")
 # A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1), or
 # whitespace and digits in parentheses, as Windows does (20160308_001 (2)).
 _COPY_MARKER = re.compile(r"(.*\S)\s+(?:[0-9]+|\([0-9]+\))", re.DOTALL)
@@ -375,6 +377,8 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
                 return stem
             late = (written - moment.replace(tzinfo=None)).total_seconds()
             return saved.group(2) if earliest <= late <= latest else stem
+    if _CAMERA_TIME_COPY.fullmatch(stem) is not None:
+        return stem
     if _CAMERA_TIME.fullmatch(stem) is not None:
         try:
             written = datetime.strptime(stem, "%Y%m%d_%H_%M_%S")
