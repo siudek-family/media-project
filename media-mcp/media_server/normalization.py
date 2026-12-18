@@ -36,7 +36,7 @@ _WHITESPACE = re.compile(r"\s+")
 _DATE_SEPARATORS = "_-"
 # Day, separators, the digits right after them and the rest of a stem.
 _LEADING_DAY = re.compile(r"([0-9]{8})([_-]*)([0-9]*)(.*)", re.DOTALL)
-# A counter in parentheses right after a leading day, and the rest of the stem.
+# A counter in parentheses right after a leading day or its full time, and the rest of the stem.
 _COUNTER = re.compile(r"\(([0-9]+)\)(.*)", re.DOTALL)
 # A counter after a dot right after a leading day, ending the stem.
 _DOT_COUNTER = re.compile(r"\.([0-9]+)")
@@ -323,7 +323,8 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     `20061020_DSCN1111` becomes `DSCN1111`, and so does `20061020_201154_DSCN1111` at 20:11:54. The day may also be written
     as `ddMMyyyy` (`20102006_DSCN1111`). `_`, `-` and whitespace separate the date from the rest, so `20061020 IMG_0101`
     becomes `IMG_0101` and `20061020 201154` nothing, except that a counter in parentheses right after the day is kept
-    without the day and the parentheses: `20061020(002)` becomes `002`. The stem is kept when its day differs, when six
+    without the day and the parentheses: `20061020(002)` becomes `002`, and so does one right after the full time:
+    `20061020_201154(0)` becomes `0`. The stem is kept when its day differs, when six
     digits after the day are another time, so the difference stays visible, and when the day starts a range such as
     `20061020-21` or `20061020 - 21`. Repeated until nothing matches. A day followed by a dot and digits that end the stem
     is a counter too: `20061020.2` becomes `2`.
@@ -432,7 +433,13 @@ def _without_leading_days(stem: str, days: set[str], stamps: set[tuple[str, str]
         if not separators and (digits or rest):
             return stem
         if len(digits) == 6:
-            if (day, digits) not in stamps or (rest and rest[0] not in _DATE_SEPARATORS):
+            if (day, digits) not in stamps:
+                return stem
+            # A counter in parentheses right after the full time is kept alone, as after a lone day.
+            if (counter := _COUNTER.fullmatch(rest)) is not None:
+                stem = counter.group(1) + counter.group(2)
+                continue
+            if rest and rest[0] not in _DATE_SEPARATORS:
                 return stem
             stem = rest.lstrip(_DATE_SEPARATORS)
         elif "-" in separators and digits and digits not in days:
