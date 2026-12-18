@@ -41,8 +41,8 @@ _COUNTER = re.compile(r"\(([0-9]+)\)(.*)", re.DOTALL)
 # A counter after a dot right after a leading day, ending the stem.
 _DOT_COUNTER = re.compile(r"\.([0-9]+)")
 # Offsets in seconds from the capture time at which a day and full time in a stem still repeat it: a time in a name is
-# up to three seconds later than the capture time, and a phone recorder wrote one a second earlier.
-_TIME_TOLERANCE = (-1, 0, 1, 2, 3)
+# up to three seconds later than the capture time, and phones wrote one up to two seconds earlier.
+_TIME_TOLERANCE = (-2, -1, 0, 1, 2, 3)
 # Leading dates and times in other forms, each with year, month, day, hour, minute, second and the rest of the stem: as
 # Dropbox Camera Upload (yyyy-MM-dd HH.mm.ss), Android cameras (IMG_ or VID_yyyyMMdd_HHmmss), phone recorders
 # (data-yyyy-M-d-H-mm-ss, fields without leading zeros) and some photo exports (yyyyMMdd HH.mm.ss) write them.
@@ -330,7 +330,7 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     `Selfie` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
     judged as `yyyyMMdd_HHmmss`: `20061020 20.11.54` becomes nothing.
 
-    A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
+    A day and full time match when they are from two seconds before `moment` to three seconds after it, so the day may be
     the next or the previous one: `20061020_201157_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
 
     A counter followed by `_`, a day or a range of days in one month written `d[-d].M.yyyy` and optionally `_` and a title

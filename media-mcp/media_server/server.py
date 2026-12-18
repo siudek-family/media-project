@@ -236,7 +236,7 @@ def get_rename_candidates() -> str:
     yyyyMMdd HH.mm.ss counts as yyyyMMdd_HHmmss; a copy marker such as " 1" or " (2)" at
     the end is left out with such a date: 20141026_006 1.jpg becomes 20141026-094654-1.006.jpg; nnn_d-d.M.yyyy_title keeps only the counter
     nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a full time up to
-    3 s later or 1 s earlier still counts as the same) for up to 100
+    3 s later or 2 s earlier still counts as the same) for up to 100
     files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool (an Android video
     named yyyyMMdd_HHmmss or VID_yyyyMMdd_HHmmss at the start of recording keeps that time when the QuickTime end time minus
     the length confirms it within 3 s); list up to 100
