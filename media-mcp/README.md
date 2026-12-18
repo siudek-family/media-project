@@ -47,10 +47,10 @@ It does not read arbitrary file contents (only embedded date metadata of rename 
 
 ### Dev container: three containers
 
-The dev container (`../.devcontainer/`) runs as three Docker Compose services so that the AI tools in the workspace cannot read the media library directly:
+The dev container (`../.devcontainer/`) runs as three Docker Compose services so that the AI tools in the workspace cannot change the media library directly:
 
-- `dev` runs VS Code, Claude Code and Copilot CLI. It does **not** mount `/mnt/media`.
-- `media-mcp` is the only container that mounts the library. It runs this server from an image built from `media-mcp/Dockerfile` (build context: this folder), with `MEDIA_MCP_TRANSPORT=streamable-http`, and serves `http://media-mcp:8000/mcp` on the internal compose network only. The repository-root `.mcp.json` points Claude Code at that URL.
+- `dev` runs VS Code, Claude Code and Copilot CLI. It mounts the library **read-only** at `/mnt/media-ro`, for exiftool lookups, so the AI tools in it can read every file of the library but not change it.
+- `media-mcp` is the only container that can write to the library, mounted at `/mnt/media`. It runs this server from an image built from `media-mcp/Dockerfile` (build context: this folder), with `MEDIA_MCP_TRANSPORT=streamable-http`, and serves `http://media-mcp:8000/mcp` on the internal compose network only. The repository-root `.mcp.json` points Claude Code at that URL.
 - `telemetry` runs the Aspire Dashboard, which shows what `media-mcp` is doing (see [Telemetry](#telemetry)). It does not mount the library, but the telemetry it receives names media-relative paths.
 
 The server code is copied into the `media-mcp` image when it is built, so code changes made in `dev` take effect only after you rebuild that container. Review changes to `media_server/` before rebuilding. The index is held in memory only and needs no volume; it is rebuilt each time the container starts.
