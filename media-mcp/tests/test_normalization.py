@@ -1434,6 +1434,31 @@ def test_name_renamed_with_a_spaced_time_is_a_format_fix() -> None:
     assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20131031-194651.jpg")]
 
 
+# A Lumia Camera name without a mode, yyyyMMdd_HH_mm_ss
+
+LUMIA_TIME_NAMES = [
+    # The only such file in the library: a Lumia 640 XL photo of 2016/12, saved three seconds before its EXIF time.
+    ("20161203_14_29_48.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.jpg"),
+    ("20161203_14_29_47.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.jpg"),
+    ("20161203_14_31_51.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.jpg"),
+    # Outside the window, or more after the time, the stem is judged as before.
+    ("20161203_14_29_46.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.14_29_46.jpg"),
+    ("20161203_14_31_52.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.14_31_52.jpg"),
+    ("20161203_14_29_48_x.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.14_29_48_x.jpg"),
+    ("20161203_14_29_61.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.20161203_14_29_61.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), LUMIA_TIME_NAMES)
+def test_lumia_time_without_a_mode_is_left_out_in_the_camera_mode_window(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), LUMIA_TIME_NAMES)
+def test_name_with_a_lumia_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
 # A copy marker after a leading date
 
 COPY_MOMENT = datetime(2014, 10, 26, 9, 46, 54)

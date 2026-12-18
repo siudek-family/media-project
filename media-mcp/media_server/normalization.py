@@ -71,6 +71,9 @@ _CAMERA_MODE = re.compile(r"(?:WP_)?([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Se
 # Seconds a camera mode name time may be before and after the capture time: the app saves the photo after processing it,
 # up to two minutes later, and the Pro mode sometimes names it up to four seconds before the capture time.
 _CAMERA_MODE_TOLERANCE = (-4, 120)
+# A stem of only the day and time as the Lumia Camera app names a photo without a camera mode (yyyyMMdd_HH_mm_ss); it
+# is judged with the camera mode window.
+_CAMERA_TIME = re.compile(r"[0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2}")
 # A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1), or
 # whitespace and digits in parentheses, as Windows does (20160308_001 (2)).
 _COPY_MARKER = re.compile(r"(.*\S)\s+(?:[0-9]+|\([0-9]+\))", re.DOTALL)
@@ -327,7 +330,8 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54. Likewise a leading
     `yyyyMMdd_HH_mm_ss_` before `Selfie`, `Pro`, `Smart` or `Rich`, with or without `WP_` in front, is left out when its time is from
     four seconds before `moment` to two minutes after it: `20061020_20_13_10_Selfie` and `WP_20061020_20_13_10_Selfie` become
-    `Selfie` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
+    `Selfie` at 20:11:54. A stem of only `yyyyMMdd_HH_mm_ss`, as the Lumia Camera app names a photo without a mode, becomes
+    nothing within the same window: `20061020_20_11_50` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
     judged as `yyyyMMdd_HHmmss`: `20061020 20.11.54` becomes nothing.
 
     A day and full time match when they are from two seconds before `moment` to three seconds after it, so the day may be
@@ -371,6 +375,14 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
                 return stem
             late = (written - moment.replace(tzinfo=None)).total_seconds()
             return saved.group(2) if earliest <= late <= latest else stem
+    if _CAMERA_TIME.fullmatch(stem) is not None:
+        try:
+            written = datetime.strptime(stem, "%Y%m%d_%H_%M_%S")
+        except ValueError:
+            return stem
+        earliest, latest = _CAMERA_MODE_TOLERANCE
+        if earliest <= (written - moment.replace(tzinfo=None)).total_seconds() <= latest:
+            return ""
     if (phone := _WINDOWS_PHONE_DAY.fullmatch(stem)) is not None:
         shortened = without_matching_date(phone.group(1), moment, zone)
         return stem if shortened == phone.group(1) else shortened
