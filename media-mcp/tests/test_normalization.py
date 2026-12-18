@@ -1561,3 +1561,53 @@ def test_copy_next_to_a_renamed_original_may_take_the_suffix() -> None:
         path, lambda: CaptureDate(COPY_MOMENT, "ExifIFD:DateTimeOriginal"), lambda: {"20141026_006 1.jpg", "20141026-094654.006.jpg"}
     )
     assert rule is not None and rule.accepts("20141026-094654-1.006.jpg")
+
+
+# iPhone voice recorder exports: the name holds the local start, QuickTime CreateDate (UTC) the end or a time up to a
+# minute before the start (real files from 2018/09).
+RECORDER_END = "QuickTime:CreateDate - QuickTime:Duration"
+RECORDER_NEAR = "file name near QuickTime:CreateDate"
+
+
+@pytest.mark.parametrize(
+    ("name", "created", "duration", "start", "source"),
+    [
+        ("2018-09-08-120331.m4a", "2018:09:08 10:08:48", "317.0", datetime(2018, 9, 8, 12, 3, 31), RECORDER_END),
+        ("2018-09-08-123047.m4a", "2018:09:08 10:32:39", "112.0", datetime(2018, 9, 8, 12, 30, 47), RECORDER_END),
+        ("2018-09-09-105216.m4a", "2018:09:09 08:51:40", "72.0", datetime(2018, 9, 9, 10, 52, 16), RECORDER_NEAR),
+        ("2018-09-09-194539.m4a", "2018:09:09 17:45:35", "9.98", datetime(2018, 9, 9, 19, 45, 39), RECORDER_NEAR),
+        ("2018-09-15-113416.m4a", "2018:09:15 09:34:05", "297.0", datetime(2018, 9, 15, 11, 34, 16), RECORDER_NEAR),
+        ("2018-09-18-092716.M4A", "2018:09:18 07:27:07", None, datetime(2018, 9, 18, 9, 27, 16), RECORDER_NEAR),
+    ],
+)
+def test_voice_recording_takes_the_start_time_from_its_name(
+    name: str, created: str, duration: str | None, start: datetime, source: str
+) -> None:
+    tags = {"QuickTime:CreateDate": created} | ({"QuickTime:Duration": duration} if duration else {})
+    assert capture_date(tags, WARSAW, name=name) == CaptureDate(start, source)
+
+
+@pytest.mark.parametrize(
+    ("name", "created"),
+    [
+        # More than a minute before the start, or more than three seconds after it, and not the end either.
+        ("2018-09-09-105216.m4a", "2018:09:09 08:51:15"),
+        ("2018-09-09-105216.m4a", "2018:09:09 08:52:20"),
+        # Not a recording, or not that form.
+        ("2018-09-09-105216.mp4", "2018:09:09 08:51:40"),
+        ("2018-09-31-105216.m4a", "2018:09:09 08:51:40"),
+        ("rec 2018-09-09-105216.m4a", "2018:09:09 08:51:40"),
+    ],
+)
+def test_voice_recording_keeps_its_quicktime_time_without_a_confirmed_start(name: str, created: str) -> None:
+    date = capture_date({"QuickTime:CreateDate": created, "QuickTime:Duration": "72.0"}, WARSAW, name=name)
+    assert date is not None
+    assert date.source_tag == "QuickTime:CreateDate"
+
+
+def test_voice_recording_gets_the_start_time_name_without_a_repeated_date() -> None:
+    tags = {"QuickTime:CreateDate": "2018:09:08 10:08:48", "QuickTime:Duration": "317.0"}
+    date = capture_date(tags, WARSAW, name="2018-09-08-120331.m4a")
+    assert date is not None
+    assert normalized_name("2018-09-08-120331.m4a", date.time, set()) == "20180908-120331.m4a"
+    assert normalized_name("2018-09-08-120331.m4a", datetime(2018, 9, 8, 12, 8, 48), set()) == "20180908-120848.2018-09-08-120331.m4a"
