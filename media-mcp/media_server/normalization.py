@@ -69,8 +69,8 @@ _SMART_SHOOT_TOLERANCE = (-1, 60)
 # also after the WP_ prefix of the phone's own copy, and the rest of the stem from the mode on.
 _CAMERA_MODE = re.compile(r"(?:WP_)?([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Selfie|Pro|Smart|Rich)(?![A-Za-z]).*)", re.DOTALL)
 # Seconds a camera mode name time may be before and after the capture time: the app saves the photo after processing it,
-# up to two minutes later, and the Pro mode sometimes names it up to three seconds before the capture time.
-_CAMERA_MODE_TOLERANCE = (-3, 120)
+# up to two minutes later, and the Pro mode sometimes names it up to four seconds before the capture time.
+_CAMERA_MODE_TOLERANCE = (-4, 120)
 # A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1), or
 # whitespace and digits in parentheses, as Windows does (20160308_001 (2)).
 _COPY_MARKER = re.compile(r"(.*\S)\s+(?:[0-9]+|\([0-9]+\))", re.DOTALL)
@@ -320,7 +320,7 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     `WP_yyyyMMdd_HH_mm_ss_SmartShoot` is left out down to `SmartShoot` when its time is from one second before `moment`
     to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54. Likewise a leading
     `yyyyMMdd_HH_mm_ss_` before `Selfie`, `Pro`, `Smart` or `Rich`, with or without `WP_` in front, is left out when its time is from
-    three seconds before `moment` to two minutes after it: `20061020_20_13_10_Selfie` and `WP_20061020_20_13_10_Selfie` become
+    four seconds before `moment` to two minutes after it: `20061020_20_13_10_Selfie` and `WP_20061020_20_13_10_Selfie` become
     `Selfie` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
     judged as `yyyyMMdd_HHmmss`: `20061020 20.11.54` becomes nothing.
 

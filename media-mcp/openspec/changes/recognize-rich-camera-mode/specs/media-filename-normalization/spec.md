@@ -21,3 +21,17 @@ A camera mode name SHALL also be recognized when the mode is `Rich` not followed
 #### Scenario: Another word
 - **WHEN** `2016/10/20161015_20_01_37_Richer.jpg` was captured at 2016-10-15 20:01:38
 - **THEN** its normalized name is `20161015-200138.20_01_37_Richer.jpg`
+
+## MODIFIED Requirements
+
+### Requirement: A camera mode name keeps only the mode when saved up to two minutes later
+
+A stem that consists of a day `yyyyMMdd`, `_`, a time `HH_mm_ss`, `_`, and `Selfie`, `Pro`, `Smart` or `Rich` not followed by a letter, then any text, SHALL be reduced to the text from the mode on when the written day and time is from four seconds before the capture time to 120 seconds after it. Otherwise the stem SHALL be judged as before.
+
+#### Scenario: Pro named four seconds before
+- **WHEN** `2016/07/20160731_12_31_53_Pro.jpg` was captured at 2016-07-31 12:31:57
+- **THEN** its normalized name is `20160731-123157.Pro.jpg`
+
+#### Scenario: Named five seconds before
+- **WHEN** `2014/10/20141023_21_01_47_Selfie.jpg` was captured at 2014-10-23 21:01:52
+- **THEN** its normalized name keeps the stem: `20141023-210152.20141023_21_01_47_Selfie.jpg`
