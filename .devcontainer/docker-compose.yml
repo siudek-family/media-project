@@ -1,6 +1,7 @@
 # Three containers:
-# - dev: VS Code, Claude Code and the other tools. It has NO access to the media library.
-# - media-mcp: the media MCP server, the only container that mounts /mnt/media.
+# - dev: VS Code, Claude Code and the other tools. It sees the media library read-only at /mnt/media-ro, for exiftool
+#   lookups; every change to the library still goes through the media MCP server.
+# - media-mcp: the media MCP server, the only container that can write to /mnt/media.
 # - telemetry: the Aspire Dashboard, which shows the media server's traces, logs and metrics live.
 # They talk over the internal compose network. The only port published to the host is the dashboard's, on loopback:
 # http://localhost:18888.
@@ -16,6 +17,8 @@ services:
       - ssh:/home/vscode/.ssh
       - copilot:/home/vscode/.copilot
       - claude:/home/vscode/.claude
+      # The media library, read-only: changes go through the media-mcp server.
+      - /mnt/x/OneDrive/Osobiste/Media:/mnt/media-ro:ro
     depends_on:
       - media-mcp
 
