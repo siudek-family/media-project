@@ -228,7 +228,8 @@ def get_rename_candidates() -> str:
     20061020_201154.jpg just 20061020-201154.jpg; the day may also be written ddMMyyyy, and a
     counter in parentheses or after a dot that follows it is kept alone: 20061020(002).jpg becomes 20061020-201154.002.jpg and
     20061020.2.jpg 20061020-201154.2.jpg; a day and time written yyyy-MM-dd HH.mm.ss count as yyyyMMdd_HHmmss:
-    2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg, and so do IMG_ or VID_yyyyMMdd_HHmmss and data-yyyy-M-d-H-mm-ss:
+    2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg, and so do IMG_ or VID_yyyyMMdd_HHmmss, data-yyyy-M-d-H-mm-ss and
+    yyyy-MM-dd-HHmmss:
     IMG_20061020_201154.jpg becomes 20061020-201154.jpg; yyyyMMdd_HHmmssfff_iOS is a UTC time converted to the configured time
     zone first, or else to any offset of whole quarter hours from UTC-12:00 to UTC+14:00 that matches; WP_yyyyMMdd_nnn keeps
     only the counter: WP_20061020_001.jpg becomes 20061020-201154.001.jpg;
@@ -242,7 +243,9 @@ def get_rename_candidates() -> str:
     3 s later or 2 s earlier still counts as the same) for up to 100
     files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool (an Android video
     named yyyyMMdd_HHmmss or VID_yyyyMMdd_HHmmss at the start of recording keeps that time when the QuickTime end time minus
-    the length confirms it within 3 s); list up to 100
+    the length confirms it within 3 s, and an .m4a voice recording named yyyy-MM-dd-HHmmss keeps that time when the end
+    time minus the length confirms it within 3 s or the QuickTime time is up to a minute before it or 3 s after it);
+    list up to 100
     files whose date is not allowed in their folder; and list
     up to 100 already prefixed files that are not yet normalized (format_fixes, with format_fixes_total counting all of them).
 
