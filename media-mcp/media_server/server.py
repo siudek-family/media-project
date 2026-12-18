@@ -224,7 +224,8 @@ def get_media_stats() -> str:
 def get_rename_candidates() -> str:
     """Propose normalized date-based names (yyyyMMdd-HHmmss.<stem with spaces as _>.<lower-case ext>, where a day and full time
     at the start of the stem that only repeat that date are left out: 20061020_DSCN1111.MOV becomes
-    20061020-201154.DSCN1111.mov, and 20061020_201154.jpg just 20061020-201154.jpg; the day may also be written ddMMyyyy, and a
+    20061020-201154.DSCN1111.mov, 20061020 IMG_0101.JPG 20061020-201154.IMG_0101.jpg (a space separates like _), and
+    20061020_201154.jpg just 20061020-201154.jpg; the day may also be written ddMMyyyy, and a
     counter in parentheses or after a dot that follows it is kept alone: 20061020(002).jpg becomes 20061020-201154.002.jpg and
     20061020.2.jpg 20061020-201154.2.jpg; a day and time written yyyy-MM-dd HH.mm.ss count as yyyyMMdd_HHmmss:
     2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg, and so do IMG_ or VID_yyyyMMdd_HHmmss and data-yyyy-M-d-H-mm-ss:

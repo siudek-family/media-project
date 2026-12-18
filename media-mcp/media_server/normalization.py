@@ -313,12 +313,12 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     """A repaired stem without the leading day, and the full time after it, that only repeat `moment`; possibly empty.
 
     `20061020_DSCN1111` becomes `DSCN1111`, and so does `20061020_201154_DSCN1111` at 20:11:54. The day may also be written
-    as `ddMMyyyy` (`20102006_DSCN1111`). Only `_` and `-` separate the date from the rest, except that a counter in
-    parentheses right after the day is kept without the day and the parentheses: `20061020(002)` becomes `002`. The stem
-    is kept when its day differs, when six digits after the day are another time, so the difference stays visible, and
-    when the day starts a range such as `20061020-21`. Repeated until nothing matches. A space next to the date keeps the
-    stem, unless the stem is nothing but the day and the full time: `20061020 201154`. A day followed by a dot and digits
-    that end the stem is a counter too: `20061020.2` becomes `2`.
+    as `ddMMyyyy` (`20102006_DSCN1111`). `_`, `-` and whitespace separate the date from the rest, so `20061020 IMG_0101`
+    becomes `IMG_0101` and `20061020 201154` nothing, except that a counter in parentheses right after the day is kept
+    without the day and the parentheses: `20061020(002)` becomes `002`. The stem is kept when its day differs, when six
+    digits after the day are another time, so the difference stays visible, and when the day starts a range such as
+    `20061020-21` or `20061020 - 21`. Repeated until nothing matches. A day followed by a dot and digits that end the stem
+    is a counter too: `20061020.2` becomes `2`.
 
     A leading `yyyy-MM-dd HH.mm.ss` (a run of whitespace or `_` between the day and the time), `IMG_yyyyMMdd_HHmmss`,
     `VID_yyyyMMdd_HHmmss` or `data-yyyy-M-d-H-mm-ss` (one or two digits in each field after the year) is judged as if
@@ -401,8 +401,14 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     days = {f"{moment:%Y%m%d}", f"{moment:%d%m%Y}"}
     nearby = [moment + timedelta(seconds=offset) for offset in _TIME_TOLERANCE]
     stamps = {(f"{when:{form}}", f"{when:%H%M%S}") for when in nearby for form in ("%Y%m%d", "%d%m%Y")}
-    if _WHITESPACE.sub("_", stem) in {f"{day}_{clock}" for day, clock in stamps}:
-        return ""
+    # Whitespace separates like `_`, which it becomes in the name, so a kept stem gives no format fix later.
+    compact = _WHITESPACE.sub("_", stem)
+    shortened = _without_leading_days(compact, days, stamps)
+    return stem if shortened == compact else shortened
+
+
+def _without_leading_days(stem: str, days: set[str], stamps: set[tuple[str, str]]) -> str:
+    """The stem, whitespace already `_`, without the leading days in `days` and the full times in `stamps` after them."""
     while (match := _LEADING_DAY.fullmatch(stem)) is not None:
         day, (separators, digits, rest) = match.group(1), match.group(2, 3, 4)
         # A neighbouring day counts only with its full time; the six-digit branch below checks what follows the time.
@@ -416,15 +422,10 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
             continue
         if not separators and (digits or rest):
             return stem
-        if not digits and rest[:1].isspace():
-            return stem
         if len(digits) == 6:
             if (day, digits) not in stamps or (rest and rest[0] not in _DATE_SEPARATORS):
                 return stem
-            remainder = rest.lstrip(_DATE_SEPARATORS)
-            if remainder[:1].isspace():
-                return stem
-            stem = remainder
+            stem = rest.lstrip(_DATE_SEPARATORS)
         elif "-" in separators and digits and digits not in days:
             return stem
         else:
@@ -465,7 +466,7 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     if not stem:
         return None
     prefix = f"{moment:%Y%m%d-%H%M%S}"
-    # Before whitespace becomes `_`, since a space does not separate a date from the rest of the name.
+    # Before whitespace becomes `_`, since the space before a copy marker sets it apart from the rest of the name.
     remainder = "" if _saved_later(stem, moment) else without_matching_date(stem, moment, zone)
     if (copy := _COPY_MARKER.fullmatch(stem)) is not None:
         # A copy of a file whose leading date is left out gets the original's name, and with it the next free -N suffix.
