@@ -81,7 +81,7 @@ class CaptureDateReader:
             return result
         with self._lock:
             for path, (relative_path, record) in to_read.items():
-                date = capture_date(tags[path], self.zone, self.local_cameras) if path in tags else None
+                date = capture_date(tags[path], self.zone, self.local_cameras, path.name) if path in tags else None
                 result[relative_path] = date
                 if path in tags:
                     self._cache[relative_path] = (record.size_bytes, record.modified_at, date)
@@ -99,7 +99,7 @@ class CaptureDateReader:
         tags = self.reader.read_tags([path])
         if path not in tags:
             return None
-        date = capture_date(tags[path], self.zone, self.local_cameras)
+        date = capture_date(tags[path], self.zone, self.local_cameras, path.name)
         with self._lock:
             self._cache[record.relative_path] = (record.size_bytes, record.modified_at, date)
         return date

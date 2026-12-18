@@ -304,6 +304,63 @@ def test_configured_zone_is_used_for_conversion() -> None:
     assert capture_date({"QuickTime:CreateDate": "2020:05:12 12:30:15"}, zone).time == datetime(2020, 5, 12, 8, 30, 15)
 
 
+# Android recordings: the name holds the start, QuickTime CreateDate the end in UTC (real files from 2017/04 and 2018/11).
+
+
+@pytest.mark.parametrize(
+    ("name", "created", "duration", "start"),
+    [
+        ("20170422_151029.mp4", "2017:04:22 13:11:31", "60.65", datetime(2017, 4, 22, 15, 10, 29)),
+        ("VID_20170423_092541.mp4", "2017:04:23 07:25:54", "12.672", datetime(2017, 4, 23, 9, 25, 41)),
+        ("20181116_205241.mp4", "2018:11:16 19:53:33", "49.898", datetime(2018, 11, 16, 20, 52, 41)),
+        ("20170423_091504 (2).mp4", "2017:04:23 07:15:10", "5.013", datetime(2017, 4, 23, 9, 15, 4)),
+    ],
+)
+def test_android_video_takes_the_start_time_from_its_name(name: str, created: str, duration: str, start: datetime) -> None:
+    tags = {"QuickTime:CreateDate": created, "QuickTime:Duration": duration}
+    assert capture_date(tags, WARSAW, name=name) == CaptureDate(start, "QuickTime:CreateDate - QuickTime:Duration")
+
+
+@pytest.mark.parametrize(
+    ("name", "tags"),
+    [
+        # A Lumia writes the start: the date minus the length is half a minute before the name.
+        ("20170112_17_33_39_Pro.mp4", {"QuickTime:CreateDate": "2017:01:12 16:33:40", "QuickTime:Duration": "36.4240625"}),
+        ("20170112_173339.mp4", {"QuickTime:CreateDate": "2017:01:12 16:33:40", "QuickTime:Duration": "36.4240625"}),
+        # Four seconds apart is too far.
+        ("20170423_091500.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+        ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10"}),
+        ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "unknown"}),
+        ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "0"}),
+        ("20170431_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+        ("clip_20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+    ],
+)
+def test_video_keeps_its_quicktime_time_without_a_confirmed_start(name: str, tags: dict[str, str]) -> None:
+    date = capture_date(tags, WARSAW, name=name)
+    assert date is not None
+    assert date.source_tag == "QuickTime:CreateDate"
+
+
+def test_start_in_the_name_does_not_override_a_local_or_primary_date() -> None:
+    android = {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}
+    xmp = android | {"XMP-photoshop:DateCreated": "2017:04:23 09:15:07"}
+    assert capture_date(xmp, WARSAW, name="20170423_091504.mp4") == CaptureDate(
+        datetime(2017, 4, 23, 9, 15, 7), "XMP-photoshop:DateCreated"
+    )
+    nikon = android | {"Nikon:Make": "NIKON DIGITAL CAMERA", "Nikon:Model": "S3"}
+    assert capture_date(nikon, WARSAW, NIKON_S3, "20170423_071505.mp4").source_tag == "QuickTime:CreateDate"
+
+
+def test_android_video_gets_the_start_time_name_without_a_repeated_date() -> None:
+    date = capture_date(
+        {"QuickTime:CreateDate": "2017:04:23 07:25:54", "QuickTime:Duration": "12.672"}, WARSAW, name="VID_20170423_092541.mp4"
+    )
+    assert date is not None
+    assert normalized_name("VID_20170423_092541.mp4", date.time, set()) == "20170423-092541.mp4"
+    assert normalized_name("20170423_092541.mp4", date.time, set()) == "20170423-092541.mp4"
+
+
 # The make and model a real Coolpix S3 video reports: `exiftool -a -G1 -Make -Model DSCN1853.MOV`.
 NIKON_S3 = frozenset({LocalTimeCamera("NIKON DIGITAL CAMERA", "S3")})
 
@@ -658,8 +715,8 @@ def test_short_name_collides_with_another_file() -> None:
 
 
 def test_stem_date_differs_from_the_capture_date() -> None:
-    later = datetime(2026, 12, 2, 23, 3, 17)
-    assert normalized_name("20261202_230315.jpg", later, set()) == "20261202-230317.20261202_230315.jpg"
+    later = datetime(2026, 12, 2, 23, 3, 18)
+    assert normalized_name("20261202_230315.jpg", later, set()) == "20261202-230318.20261202_230315.jpg"
 
 
 @pytest.mark.parametrize(
@@ -730,8 +787,12 @@ LEADING_DATE_NAMES = [
     ("20061020_20-22_Wycieczka.jpg", CAMERA_MOMENT, "20061020-201154.20-22_Wycieczka.jpg"),
     ("20061020_201154_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     ("20061020_201158_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201158_001.jpg"),
-    ("20061020_201152_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201152_001.jpg"),
-    # A full time up to three seconds later or one second earlier still repeats the capture time, even across midnight
+    ("20061020_201151_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201151_001.jpg"),
+    # A full time up to three seconds later or two seconds earlier still repeats the capture time, even across midnight
+    ("20061020_201152_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
+    # The Lenovo K6 Note names a photo two seconds before its EXIF time (2017/04)
+    ("20170422_085713.jpg", datetime(2017, 4, 22, 8, 57, 15), "20170422-085715.jpg"),
+    ("IMG_20170422_134726.jpg", datetime(2017, 4, 22, 13, 47, 28), "20170422-134728.jpg"),
     ("20061020_201155_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     ("20061020_201157_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     ("20061020_201153_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
@@ -893,7 +954,7 @@ DASHED_DATE_TIME_NAMES = [
     ("2010-08-27 17.19.26.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.jpg"),
     ("2010-08-27 17.19.28.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.jpg"),
     ("2010-08-27 17.19.29.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.29.jpg"),
-    ("2010-08-27 17.19.23.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.23.jpg"),
+    ("2010-08-27 17.19.22.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.22.jpg"),
     ("2010-08-28 17.59.38.jpg", datetime(2010, 8, 29, 0, 10), "20100829-001000.2010-08-28_17.59.38.jpg"),
     ("2010-08-28.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28.jpg"),
     ("2010-08-28 Wakacje.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28_Wakacje.jpg"),
@@ -917,7 +978,7 @@ PHONE_DATE_TIME_NAMES = [
     ("data-2011-11-6-17-50-58.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.3gp"),
     ("data-2011-11-27-22-39-37.3gp", datetime(2011, 11, 27, 22, 39, 37), "20111127-223937.3gp"),
     ("data-2011-11-6-7-5-8_x.3gp", datetime(2011, 11, 6, 7, 5, 8), "20111106-070508.x.3gp"),
-    ("data-2011-11-6-17-50-57.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-57.3gp"),
+    ("data-2011-11-6-17-50-56.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-56.3gp"),
     ("data-2011-11-6-17-50-588.3gp", datetime(2011, 11, 6, 17, 50, 58), "20111106-175058.data-2011-11-6-17-50-588.3gp"),
 ]
 
@@ -1056,7 +1117,7 @@ IOS_OTHER_ZONE_NAMES = [
     ("20150812_134120000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
     ("20150812_134122000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
     ("20150812_134118000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
-    ("20150812_134117000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.20150812_134117000_iOS.jpg"),
+    ("20150812_134116000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.20150812_134116000_iOS.jpg"),
     ("20150812_134123000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.20150812_134123000_iOS.jpg"),
     ("20150812_134119000_iOS.jpg", datetime(2015, 8, 13, 3, 41, 19), WARSAW, "20150813-034119.jpg"),
     ("20150812_134119000_iOS.jpg", datetime(2015, 8, 13, 4, 41, 19), WARSAW, "20150813-044119.20150812_134119000_iOS.jpg"),
@@ -1371,6 +1432,36 @@ def test_name_with_a_spaced_time_is_stable(name: str, moment: datetime, expected
 def test_name_renamed_with_a_spaced_time_is_a_format_fix() -> None:
     path = "2013/10/20131031-194651.20131031_19.46.52.jpg"
     assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20131031-194651.jpg")]
+
+
+# A Lumia Camera name without a mode, yyyyMMdd_HH_mm_ss
+
+LUMIA_TIME_NAMES = [
+    # The only such file in the library: a Lumia 640 XL photo of 2016/12, saved three seconds before its EXIF time.
+    ("20161203_14_29_48.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.jpg"),
+    ("20161203_14_29_47.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.jpg"),
+    ("20161203_14_31_51.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.jpg"),
+    # Outside the window, or more after the time, the stem is judged as before.
+    ("20161203_14_29_46.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.14_29_46.jpg"),
+    ("20161203_14_31_52.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.14_31_52.jpg"),
+    ("20161203_14_29_48_x.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.14_29_48_x.jpg"),
+    ("20161203_14_29_61.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.20161203_14_29_61.jpg"),
+]
+# A copy keeps its stem, as other copies whose stem would be empty do.
+LUMIA_TIME_COPIES = [
+    ("20161203_14_29_48 1.jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.20161203_14_29_48_1.jpg"),
+    ("20161203_14_29_48 (2).jpg", datetime(2016, 12, 3, 14, 29, 51), "20161203-142951.20161203_14_29_48_(2).jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), LUMIA_TIME_NAMES + LUMIA_TIME_COPIES)
+def test_lumia_time_without_a_mode_is_left_out_in_the_camera_mode_window(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), LUMIA_TIME_NAMES)
+def test_name_with_a_lumia_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
 
 
 # A copy marker after a leading date

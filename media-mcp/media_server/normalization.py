@@ -41,8 +41,8 @@ _COUNTER = re.compile(r"\(([0-9]+)\)(.*)", re.DOTALL)
 # A counter after a dot right after a leading day, ending the stem.
 _DOT_COUNTER = re.compile(r"\.([0-9]+)")
 # Offsets in seconds from the capture time at which a day and full time in a stem still repeat it: a time in a name is
-# up to three seconds later than the capture time, and a phone recorder wrote one a second earlier.
-_TIME_TOLERANCE = (-1, 0, 1, 2, 3)
+# up to three seconds later than the capture time, and phones wrote one up to two seconds earlier.
+_TIME_TOLERANCE = (-2, -1, 0, 1, 2, 3)
 # Leading dates and times in other forms, each with year, month, day, hour, minute, second and the rest of the stem: as
 # Dropbox Camera Upload (yyyy-MM-dd HH.mm.ss), Android cameras (IMG_ or VID_yyyyMMdd_HHmmss), phone recorders
 # (data-yyyy-M-d-H-mm-ss, fields without leading zeros) and some photo exports (yyyyMMdd HH.mm.ss) write them.
@@ -71,6 +71,11 @@ _CAMERA_MODE = re.compile(r"(?:WP_)?([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Se
 # Seconds a camera mode name time may be before and after the capture time: the app saves the photo after processing it,
 # up to two minutes later, and the Pro mode sometimes names it up to four seconds before the capture time.
 _CAMERA_MODE_TOLERANCE = (-4, 120)
+# A stem of only the day and time as the Lumia Camera app names a photo without a camera mode (yyyyMMdd_HH_mm_ss); it
+# is judged with the camera mode window.
+_CAMERA_TIME = re.compile(r"[0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2}")
+# Such a stem with a copy marker after it, which is kept whole like other copies whose stem would be empty.
+_CAMERA_TIME_COPY = re.compile(r"[0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2}(?:\s+[0-9]+|\s*\([0-9]+\))")
 # A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1), or
 # whitespace and digits in parentheses, as Windows does (20160308_001 (2)).
 _COPY_MARKER = re.compile(r"(.*\S)\s+(?:[0-9]+|\([0-9]+\))", re.DOTALL)
@@ -82,6 +87,12 @@ _LATEST_OFFSET = timedelta(hours=14)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
 # A counter, a day or a range of days in one month written d[-d].M.yyyy, and a title, as album exports name photos
 # (001_15-17.08.2014_Kazimierz).
+# A leading yyyyMMdd_HHmmss, also after VID_, that Android phones give a video at the start of recording.
+_RECORDING_START = re.compile(r"(?:VID_)?([0-9]{8}_[0-9]{6})(?![0-9])")
+# How far the start in the name may be from the QuickTime end time minus the video length, in seconds.
+_RECORDING_START_TOLERANCE = 3
+_DURATION_KEY = "QuickTime:Duration"
+
 _DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
@@ -321,10 +332,11 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54. Likewise a leading
     `yyyyMMdd_HH_mm_ss_` before `Selfie`, `Pro`, `Smart` or `Rich`, with or without `WP_` in front, is left out when its time is from
     four seconds before `moment` to two minutes after it: `20061020_20_13_10_Selfie` and `WP_20061020_20_13_10_Selfie` become
-    `Selfie` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
+    `Selfie` at 20:11:54. A stem of only `yyyyMMdd_HH_mm_ss`, as the Lumia Camera app names a photo without a mode, becomes
+    nothing within the same window: `20061020_20_11_50` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
     judged as `yyyyMMdd_HHmmss`: `20061020 20.11.54` becomes nothing.
 
-    A day and full time match when they are from one second before `moment` to three seconds after it, so the day may be
+    A day and full time match when they are from two seconds before `moment` to three seconds after it, so the day may be
     the next or the previous one: `20061020_201157_001` becomes `001` at 20:11:54. A lone day must be the day of `moment`.
 
     A counter followed by `_`, a day or a range of days in one month written `d[-d].M.yyyy` and optionally `_` and a title
@@ -365,6 +377,16 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
                 return stem
             late = (written - moment.replace(tzinfo=None)).total_seconds()
             return saved.group(2) if earliest <= late <= latest else stem
+    if _CAMERA_TIME_COPY.fullmatch(stem) is not None:
+        return stem
+    if _CAMERA_TIME.fullmatch(stem) is not None:
+        try:
+            written = datetime.strptime(stem, "%Y%m%d_%H_%M_%S")
+        except ValueError:
+            return stem
+        earliest, latest = _CAMERA_MODE_TOLERANCE
+        if earliest <= (written - moment.replace(tzinfo=None)).total_seconds() <= latest:
+            return ""
     if (phone := _WINDOWS_PHONE_DAY.fullmatch(stem)) is not None:
         shortened = without_matching_date(phone.group(1), moment, zone)
         return stem if shortened == phone.group(1) else shortened
@@ -484,12 +506,32 @@ def is_local_time_camera(tags: Mapping[str, object], cameras: Collection[LocalTi
     return any(camera.make in makes and camera.model in models for camera in cameras)
 
 
+def _recording_start(name: str, end: datetime, tags: Mapping[str, object]) -> datetime | None:
+    """The start time written in the name when the QuickTime end time minus the video length confirms it, else None."""
+    match = _RECORDING_START.match(name)
+    duration = tags.get(_DURATION_KEY)
+    if match is None or not isinstance(duration, (str, int, float)) or isinstance(duration, bool):
+        return None
+    try:
+        start = datetime.strptime(match.group(1), "%Y%m%d_%H%M%S")
+        length = float(duration)
+    except ValueError:
+        return None
+    if not 0 < length < float("inf"):
+        return None
+    difference = (end - timedelta(seconds=length) - start).total_seconds()
+    return start if abs(difference) <= _RECORDING_START_TOLERANCE else None
+
+
 def capture_date(
-    tags: Mapping[str, object], zone: ZoneInfo, local_cameras: Collection[LocalTimeCamera] = frozenset()
+    tags: Mapping[str, object], zone: ZoneInfo, local_cameras: Collection[LocalTimeCamera] = frozenset(), name: str = ""
 ) -> CaptureDate | None:
     """The capture date from the first usable tag in priority order; filesystem dates are never considered.
 
     QuickTime dates of a listed camera are local wall-clock time and are used as written instead of converted from UTC.
+    A QuickTime date converted from UTC is the end of recording on Android phones: when `name` starts with
+    `yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss` and that time is within three seconds of the date minus QuickTime
+    `Duration`, the time in the name is the capture time, reported as taken from both tags.
     """
     local = is_local_time_camera(tags, local_cameras)
     for pattern, utc in _TAG_PRIORITY:
@@ -497,8 +539,11 @@ def capture_date(
         keyed = sorted(((int(m.group(1)) if m.groups() else 0, key) for key, m in matches if m is not None))
         for _, key in keyed:
             moment = _parse(tags[key], utc and not local, zone)
-            if moment is not None:
-                return CaptureDate(moment, key)
+            if moment is None:
+                continue
+            if utc and not local and (start := _recording_start(name, moment, tags)) is not None:
+                return CaptureDate(start, f"{key} - {_DURATION_KEY}")
+            return CaptureDate(moment, key)
     return None
 
 
