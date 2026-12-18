@@ -842,7 +842,8 @@ def test_name_with_a_leading_date_left_out_is_stable(name: str, moment: datetime
         ("20061020_201154_ - foo.jpg", "20061020-201154.20061020_201154__-_foo.jpg", "20061020-201154.foo.jpg"),
         ("20061020_201155 001.jpg", "20061020-201154.20061020_201155_001.jpg", "20061020-201154.001.jpg"),
         ("20061020_201158 001.jpg", "20061020-201154.20061020_201158_001.jpg", None),
-        ("20061020 201158.jpg", "20061020-201154.20061020_201158.jpg", None),
+        # Four seconds later is a later save time, with a space as with `_`.
+        ("20061020 201158.jpg", "20061020-201154.jpg", None),
         ("20061020 - 21 Wycieczka.jpg", "20061020-201154.20061020_-_21_Wycieczka.jpg", None),
     ],
 )
@@ -1462,6 +1463,51 @@ def test_lumia_time_without_a_mode_is_left_out_in_the_camera_mode_window(name: s
 @pytest.mark.parametrize(("name", "moment", "expected"), LUMIA_TIME_NAMES)
 def test_name_with_a_lumia_time_is_stable(name: str, moment: datetime, expected: str) -> None:
     assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+# A later save time, yyyyMMdd_HHmmss after the capture time
+
+SAVED_LATER_NAMES = [
+    # Redmi 4X gallery copies of 2017: the original keeps the name, the copy gets the next free -N suffix.
+    ("20171025_181755.jpg", datetime(2017, 10, 25, 18, 17, 10), {"20171025-181710.jpg"}, "20171025-181710-1.jpg"),
+    ("20190106_120317.jpg", datetime(2019, 1, 6, 12, 0, 34), {"20190106-120034.jpg", "20190106-120034-1.jpg"}, "20190106-120034-2.jpg"),
+    # Saved days later, and the only version of the photo.
+    ("20171107_073545.jpg", datetime(2017, 10, 13, 16, 11, 33), set(), "20171013-161133.jpg"),
+    ("20171218_152951.jpeg", datetime(2017, 12, 18, 15, 29, 33), set(), "20171218-152933.jpeg"),
+    # Four seconds later is the first time past the matching window.
+    ("20171218_152937.jpg", datetime(2017, 12, 18, 15, 29, 33), set(), "20171218-152933.jpg"),
+    # Within the window the date only repeats the capture time, as before.
+    ("20171218_152936.jpg", datetime(2017, 12, 18, 15, 29, 33), set(), "20171218-152933.jpg"),
+    ("20171218 152951.jpg", datetime(2017, 12, 18, 15, 29, 33), set(), "20171218-152933.jpg"),
+]
+# An earlier time, more text, another form or an invalid time keep the stem as before.
+NOT_SAVED_LATER_NAMES = [
+    ("20171218_152930.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_152930.jpg"),
+    ("20171218_152951_x.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_152951_x.jpg"),
+    ("IMG_20171218_152951.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.IMG_20171218_152951.jpg"),
+    ("20171218_152951 1.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_152951_1.jpg"),
+    ("20171218_156051.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_156051.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "taken", "expected"), SAVED_LATER_NAMES)
+def test_later_save_time_is_left_out(name: str, moment: datetime, taken: set[str], expected: str) -> None:
+    assert normalized_name(name, moment, taken) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), NOT_SAVED_LATER_NAMES)
+def test_other_stems_are_not_a_later_save_time(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "taken", "expected"), SAVED_LATER_NAMES)
+def test_name_without_a_later_save_time_is_stable(name: str, moment: datetime, taken: set[str], expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+def test_name_renamed_with_a_later_save_time_is_a_format_fix() -> None:
+    original, copy = "2017/10/20171025-181710.jpg", "2017/10/20171025-181710.20171025_181755.jpg"
+    assert find_format_fixes([original, copy]).format_fixes == [FormatFix(copy, "20171025-181710-1.jpg")]
 
 
 # A copy marker after a leading date
