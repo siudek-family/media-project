@@ -231,8 +231,9 @@ def get_rename_candidates() -> str:
     IMG_20061020_201154.jpg becomes 20061020-201154.jpg; yyyyMMdd_HHmmssfff_iOS is a UTC time converted to the configured time
     zone first, or else to any offset of whole quarter hours from UTC-12:00 to UTC+14:00 that matches; WP_yyyyMMdd_nnn keeps
     only the counter: WP_20061020_001.jpg becomes 20061020-201154.001.jpg;
-    WP_yyyyMMdd_HH_mm_ss_SmartShoot up to a minute later keeps only SmartShoot; yyyyMMdd_HH_mm_ss_Selfie (or _Pro, _Smart, also after WP_)
-    up to two minutes later keeps only the mode; yyyyMMdd HH.mm.ss counts as yyyyMMdd_HHmmss; a copy marker such as " 1" or " (2)" at
+    WP_yyyyMMdd_HH_mm_ss_SmartShoot up to a minute later keeps only SmartShoot;
+    yyyyMMdd_HH_mm_ss_Selfie (or _Pro, _Smart, _Rich, also after WP_) up to two minutes later keeps only the mode;
+    yyyyMMdd HH.mm.ss counts as yyyyMMdd_HHmmss; a copy marker such as " 1" or " (2)" at
     the end is left out with such a date: 20141026_006 1.jpg becomes 20141026-094654-1.006.jpg; nnn_d-d.M.yyyy_title keeps only the counter
     nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a full time up to
     3 s later or 1 s earlier still counts as the same) for up to 100

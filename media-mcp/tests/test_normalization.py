@@ -1299,6 +1299,9 @@ CAMERA_MODE_NAMES = [
     ("WP_20141023_21_03_53_Pro.jpg", MODE_MOMENT, "20141023-210152.WP_20141023_21_03_53_Pro.jpg"),
     ("WP_20141024_21_02_02_Pro.jpg", MODE_MOMENT, "20141023-210152.WP_20141024_21_02_02_Pro.jpg"),
     ("WP_20141023_21_02_02_Panorama.jpg", MODE_MOMENT, "20141023-210152.WP_20141023_21_02_02_Panorama.jpg"),
+    ("20161015_20_01_37_Rich.jpg", datetime(2016, 10, 15, 20, 1, 38), "20161015-200138.Rich.jpg"),
+    ("WP_20161016_14_03_56_Rich.jpg", datetime(2016, 10, 16, 14, 3, 58), "20161016-140358.Rich.jpg"),
+    ("20161015_20_01_37_Richer.jpg", datetime(2016, 10, 15, 20, 1, 38), "20161015-200138.20_01_37_Richer.jpg"),
 ]
 
 
@@ -1329,6 +1332,12 @@ def test_two_camera_mode_photos_of_one_second_get_a_suffix() -> None:
 def test_phone_copy_of_a_camera_mode_photo_gets_a_suffix_next_to_the_renamed_one() -> None:
     folder = {"20160426-142146.pro.jpg"}
     assert normalized_name("WP_20160426_14_21_45_Pro.jpg", datetime(2016, 4, 26, 14, 21, 46), folder) == "20160426-142146-1.Pro.jpg"
+
+
+def test_rich_photo_its_phone_copy_and_second_version_share_the_name_with_suffixes() -> None:
+    moment = datetime(2016, 10, 15, 20, 1, 38)
+    folder = {"20161015-200138.rich.jpg", "20161015-200138-1.rich.jpg"}
+    assert normalized_name("20161015_20_01_37_Rich (2).jpg", moment, folder) == "20161015-200138-2.Rich.jpg"
 
 
 def test_name_renamed_with_a_phone_copy_camera_mode_time_is_a_format_fix() -> None:

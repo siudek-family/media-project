@@ -65,9 +65,9 @@ _SMART_SHOOT = re.compile(r"WP_([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_(SmartShoot
 # Seconds a Smart Shoot name time may be before and after the capture time: the photo is saved after the burst is
 # combined, up to a minute later.
 _SMART_SHOOT_TOLERANCE = (-1, 60)
-# A leading day and time as the Lumia Camera app names photos taken in a mode (yyyyMMdd_HH_mm_ss_Selfie, _Pro or _Smart),
+# A leading day and time as the Lumia Camera app names photos taken in a mode (yyyyMMdd_HH_mm_ss_Selfie, _Pro, _Smart or _Rich),
 # also after the WP_ prefix of the phone's own copy, and the rest of the stem from the mode on.
-_CAMERA_MODE = re.compile(r"(?:WP_)?([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Selfie|Pro|Smart)(?![A-Za-z]).*)", re.DOTALL)
+_CAMERA_MODE = re.compile(r"(?:WP_)?([0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2})_((?:Selfie|Pro|Smart|Rich)(?![A-Za-z]).*)", re.DOTALL)
 # Seconds a camera mode name time may be before and after the capture time: the app saves the photo after processing it,
 # up to two minutes later, and the Pro mode sometimes names it up to three seconds before the capture time.
 _CAMERA_MODE_TOLERANCE = (-3, 120)
@@ -319,7 +319,7 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     judged as `yyyyMMdd_nnn`, so only the counter is kept: `WP_20061020_001` becomes `001`. A leading
     `WP_yyyyMMdd_HH_mm_ss_SmartShoot` is left out down to `SmartShoot` when its time is from one second before `moment`
     to a minute after it: `WP_20061020_20_12_30_SmartShoot` becomes `SmartShoot` at 20:11:54. Likewise a leading
-    `yyyyMMdd_HH_mm_ss_` before `Selfie`, `Pro` or `Smart`, with or without `WP_` in front, is left out when its time is from
+    `yyyyMMdd_HH_mm_ss_` before `Selfie`, `Pro`, `Smart` or `Rich`, with or without `WP_` in front, is left out when its time is from
     three seconds before `moment` to two minutes after it: `20061020_20_13_10_Selfie` and `WP_20061020_20_13_10_Selfie` become
     `Selfie` at 20:11:54. A leading `yyyyMMdd HH.mm.ss` is
     judged as `yyyyMMdd_HHmmss`: `20061020 20.11.54` becomes nothing.
