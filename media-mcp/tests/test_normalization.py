@@ -831,27 +831,38 @@ def test_name_with_a_leading_date_left_out_is_stable(name: str, moment: datetime
     assert find_format_fixes([f"2006/10/{proposed}"]) == CandidateLists()
 
 
-@pytest.mark.parametrize(
-    ("name", "expected", "format_fix"),
-    [
-        ("20061020 Wakacje.jpg", "20061020-201154.20061020_Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
-        ("20061020 - Wakacje.jpg", "20061020-201154.20061020_-_Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
-        ("20061020_ Wakacje.jpg", "20061020-201154.20061020__Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
-        ("20061020_201154 001.jpg", "20061020-201154.20061020_201154_001.jpg", "20061020-201154.001.jpg"),
-        ("20061020_201154_ foo.jpg", "20061020-201154.20061020_201154__foo.jpg", "20061020-201154.foo.jpg"),
-        ("20061020_201154_ - foo.jpg", "20061020-201154.20061020_201154__-_foo.jpg", "20061020-201154.foo.jpg"),
-        ("20061020_201155 001.jpg", "20061020-201154.20061020_201155_001.jpg", "20061020-201154.001.jpg"),
-        ("20061020_201158 001.jpg", "20061020-201154.20061020_201158_001.jpg", None),
-        # Four seconds later is a later save time, with a space as with `_`.
-        ("20061020 201158.jpg", "20061020-201154.jpg", None),
-        ("20061020 - 21 Wycieczka.jpg", "20061020-201154.20061020_-_21_Wycieczka.jpg", None),
-    ],
-)
-def test_space_does_not_end_a_leading_date(name: str, expected: str, format_fix: str | None) -> None:
+SPACED_DATE_NAMES = [
+    ("20061020 Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
+    ("20061020 - Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
+    ("20061020_ Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
+    ("20061020 IMG-0101.JPG", "20061020-201154.IMG-0101.jpg"),
+    ("20061020 IMG_0145.mp4", "20061020-201154.IMG_0145.mp4"),
+    ("20061020 0905.jpg", "20061020-201154.0905.jpg"),
+    ("20061020_201154 001.jpg", "20061020-201154.001.jpg"),
+    ("20061020_201154_ foo.jpg", "20061020-201154.foo.jpg"),
+    ("20061020_201154_ - foo.jpg", "20061020-201154.foo.jpg"),
+    ("20061020_201155 001.jpg", "20061020-201154.001.jpg"),
+    ("20061020_201158 001.jpg", "20061020-201154.20061020_201158_001.jpg"),
+    # Four seconds later is a later save time, with a space as with `_`.
+    ("20061020 201158.jpg", "20061020-201154.jpg"),
+    ("20061020 - 21 Wycieczka.jpg", "20061020-201154.20061020_-_21_Wycieczka.jpg"),
+    ("20061021 Wakacje.jpg", "20061020-201154.20061021_Wakacje.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "expected"), SPACED_DATE_NAMES)
+def test_space_separates_a_leading_date(name: str, expected: str) -> None:
     assert normalized_name(name, CAMERA_MOMENT, set()) == expected
-    # The written `_` is a separator like any other, so the prefixed name may lose its day in a format fix.
-    fixes = [fix.proposed_name for fix in find_format_fixes([f"2006/10/{expected}"]).format_fixes]
-    assert fixes == ([] if format_fix is None else [format_fix])
+
+
+@pytest.mark.parametrize(("name", "expected"), SPACED_DATE_NAMES)
+def test_name_with_a_spaced_leading_date_is_stable(name: str, expected: str) -> None:
+    assert find_format_fixes([f"2006/10/{expected}"]) == CandidateLists()
+
+
+def test_name_renamed_with_a_day_before_a_space_is_a_format_fix() -> None:
+    path = "2006/10/20061020-201154.20061020_Wakacje.jpg"
+    assert find_format_fixes([path]).format_fixes == [FormatFix(path, "20061020-201154.Wakacje.jpg")]
 
 
 def test_name_without_a_leading_day_is_proposed() -> None:
@@ -918,8 +929,8 @@ def test_name_without_a_day_before_a_counter_is_stable(name: str, moment: dateti
     assert find_format_fixes([f"2008/08/{proposed}"]) == CandidateLists()
 
 
-def test_space_after_a_ddmmyyyy_day_keeps_the_stem() -> None:
-    assert normalized_name("04082008 Wakacje.jpg", PHONE_2008_MOMENT, set()) == "20080804-210838.04082008_Wakacje.jpg"
+def test_space_after_a_ddmmyyyy_day_separates_it() -> None:
+    assert normalized_name("04082008 Wakacje.jpg", PHONE_2008_MOMENT, set()) == "20080804-210838.Wakacje.jpg"
 
 
 def test_name_with_a_counter_is_proposed_without_the_day() -> None:
@@ -1527,7 +1538,8 @@ COPY_NAMES = [
     ("20141025_006 (2).jpg", COPY_MOMENT, set(), "20141026-094654.20141025_006_(2).jpg"),
     ("Wakacje (2).jpg", COPY_MOMENT, set(), "20141026-094654.Wakacje_(2).jpg"),
     ("20141026_006 (kopia).jpg", COPY_MOMENT, set(), "20141026-094654.006_(kopia).jpg"),
-    ("20141026 1.jpg", COPY_MOMENT, set(), "20141026-094654.20141026_1.jpg"),
+    # Nothing but the day before the marker: the space separates, and the digits are kept as with `_`.
+    ("20141026 1.jpg", COPY_MOMENT, set(), "20141026-094654.1.jpg"),
 ]
 
 
