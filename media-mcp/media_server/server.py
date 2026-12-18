@@ -237,7 +237,9 @@ def get_rename_candidates() -> str:
     the end is left out with such a date: 20141026_006 1.jpg becomes 20141026-094654-1.006.jpg; nnn_d-d.M.yyyy_title keeps only the counter
     nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a full time up to
     3 s later or 1 s earlier still counts as the same) for up to 100
-    files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool; list up to 100
+    files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool (an Android video
+    named yyyyMMdd_HHmmss or VID_yyyyMMdd_HHmmss at the start of recording keeps that time when the QuickTime end time minus
+    the length confirms it within 3 s); list up to 100
     files whose date is not allowed in their folder; and list
     up to 100 already prefixed files that are not yet normalized (format_fixes, with format_fixes_total counting all of them).
 

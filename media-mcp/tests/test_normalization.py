@@ -304,6 +304,63 @@ def test_configured_zone_is_used_for_conversion() -> None:
     assert capture_date({"QuickTime:CreateDate": "2020:05:12 12:30:15"}, zone).time == datetime(2020, 5, 12, 8, 30, 15)
 
 
+# Android recordings: the name holds the start, QuickTime CreateDate the end in UTC (real files from 2017/04 and 2018/11).
+
+
+@pytest.mark.parametrize(
+    ("name", "created", "duration", "start"),
+    [
+        ("20170422_151029.mp4", "2017:04:22 13:11:31", "60.65", datetime(2017, 4, 22, 15, 10, 29)),
+        ("VID_20170423_092541.mp4", "2017:04:23 07:25:54", "12.672", datetime(2017, 4, 23, 9, 25, 41)),
+        ("20181116_205241.mp4", "2018:11:16 19:53:33", "49.898", datetime(2018, 11, 16, 20, 52, 41)),
+        ("20170423_091504 (2).mp4", "2017:04:23 07:15:10", "5.013", datetime(2017, 4, 23, 9, 15, 4)),
+    ],
+)
+def test_android_video_takes_the_start_time_from_its_name(name: str, created: str, duration: str, start: datetime) -> None:
+    tags = {"QuickTime:CreateDate": created, "QuickTime:Duration": duration}
+    assert capture_date(tags, WARSAW, name=name) == CaptureDate(start, "QuickTime:CreateDate - QuickTime:Duration")
+
+
+@pytest.mark.parametrize(
+    ("name", "tags"),
+    [
+        # A Lumia writes the start: the date minus the length is half a minute before the name.
+        ("20170112_17_33_39_Pro.mp4", {"QuickTime:CreateDate": "2017:01:12 16:33:40", "QuickTime:Duration": "36.4240625"}),
+        ("20170112_173339.mp4", {"QuickTime:CreateDate": "2017:01:12 16:33:40", "QuickTime:Duration": "36.4240625"}),
+        # Four seconds apart is too far.
+        ("20170423_091500.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+        ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10"}),
+        ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "unknown"}),
+        ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "0"}),
+        ("20170431_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+        ("clip_20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+    ],
+)
+def test_video_keeps_its_quicktime_time_without_a_confirmed_start(name: str, tags: dict[str, str]) -> None:
+    date = capture_date(tags, WARSAW, name=name)
+    assert date is not None
+    assert date.source_tag == "QuickTime:CreateDate"
+
+
+def test_start_in_the_name_does_not_override_a_local_or_primary_date() -> None:
+    android = {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}
+    xmp = android | {"XMP-photoshop:DateCreated": "2017:04:23 09:15:07"}
+    assert capture_date(xmp, WARSAW, name="20170423_091504.mp4") == CaptureDate(
+        datetime(2017, 4, 23, 9, 15, 7), "XMP-photoshop:DateCreated"
+    )
+    nikon = android | {"Nikon:Make": "NIKON DIGITAL CAMERA", "Nikon:Model": "S3"}
+    assert capture_date(nikon, WARSAW, NIKON_S3, "20170423_071505.mp4").source_tag == "QuickTime:CreateDate"
+
+
+def test_android_video_gets_the_start_time_name_without_a_repeated_date() -> None:
+    date = capture_date(
+        {"QuickTime:CreateDate": "2017:04:23 07:25:54", "QuickTime:Duration": "12.672"}, WARSAW, name="VID_20170423_092541.mp4"
+    )
+    assert date is not None
+    assert normalized_name("VID_20170423_092541.mp4", date.time, set()) == "20170423-092541.mp4"
+    assert normalized_name("20170423_092541.mp4", date.time, set()) == "20170423-092541.mp4"
+
+
 # The make and model a real Coolpix S3 video reports: `exiftool -a -G1 -Make -Model DSCN1853.MOV`.
 NIKON_S3 = frozenset({LocalTimeCamera("NIKON DIGITAL CAMERA", "S3")})
 

@@ -82,6 +82,12 @@ _LATEST_OFFSET = timedelta(hours=14)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
 # A counter, a day or a range of days in one month written d[-d].M.yyyy, and a title, as album exports name photos
 # (001_15-17.08.2014_Kazimierz).
+# A leading yyyyMMdd_HHmmss, also after VID_, that Android phones give a video at the start of recording.
+_RECORDING_START = re.compile(r"(?:VID_)?([0-9]{8}_[0-9]{6})(?![0-9])")
+# How far the start in the name may be from the QuickTime end time minus the video length, in seconds.
+_RECORDING_START_TOLERANCE = 3
+_DURATION_KEY = "QuickTime:Duration"
+
 _DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
 
 Zone = Literal["month", "event", "reserved", "free"]
@@ -484,12 +490,32 @@ def is_local_time_camera(tags: Mapping[str, object], cameras: Collection[LocalTi
     return any(camera.make in makes and camera.model in models for camera in cameras)
 
 
+def _recording_start(name: str, end: datetime, tags: Mapping[str, object]) -> datetime | None:
+    """The start time written in the name when the QuickTime end time minus the video length confirms it, else None."""
+    match = _RECORDING_START.match(name)
+    duration = tags.get(_DURATION_KEY)
+    if match is None or not isinstance(duration, (str, int, float)) or isinstance(duration, bool):
+        return None
+    try:
+        start = datetime.strptime(match.group(1), "%Y%m%d_%H%M%S")
+        length = float(duration)
+    except ValueError:
+        return None
+    if not 0 < length < float("inf"):
+        return None
+    difference = (end - timedelta(seconds=length) - start).total_seconds()
+    return start if abs(difference) <= _RECORDING_START_TOLERANCE else None
+
+
 def capture_date(
-    tags: Mapping[str, object], zone: ZoneInfo, local_cameras: Collection[LocalTimeCamera] = frozenset()
+    tags: Mapping[str, object], zone: ZoneInfo, local_cameras: Collection[LocalTimeCamera] = frozenset(), name: str = ""
 ) -> CaptureDate | None:
     """The capture date from the first usable tag in priority order; filesystem dates are never considered.
 
     QuickTime dates of a listed camera are local wall-clock time and are used as written instead of converted from UTC.
+    A QuickTime date converted from UTC is the end of recording on Android phones: when `name` starts with
+    `yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss` and that time is within three seconds of the date minus QuickTime
+    `Duration`, the time in the name is the capture time, reported as taken from both tags.
     """
     local = is_local_time_camera(tags, local_cameras)
     for pattern, utc in _TAG_PRIORITY:
@@ -497,8 +523,11 @@ def capture_date(
         keyed = sorted(((int(m.group(1)) if m.groups() else 0, key) for key, m in matches if m is not None))
         for _, key in keyed:
             moment = _parse(tags[key], utc and not local, zone)
-            if moment is not None:
-                return CaptureDate(moment, key)
+            if moment is None:
+                continue
+            if utc and not local and (start := _recording_start(name, moment, tags)) is not None:
+                return CaptureDate(start, f"{key} - {_DURATION_KEY}")
+            return CaptureDate(moment, key)
     return None
 
 

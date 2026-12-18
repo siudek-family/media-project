@@ -30,6 +30,8 @@ DATE_TAGS = (
 )
 # Camera make and model, from whichever group reports them, to recognize cameras that store local time in QuickTime dates.
 CAMERA_TAGS = ("-Make", "-Model")
+# The video length in seconds (# for the number), to find the start of recordings whose QuickTime date is their end.
+DURATION_TAGS = ("-QuickTime:Duration#",)
 # -q drops informational lines, -fast skips JPEG trailers, QuickTimeUTC=0 leaves UTC conversion to the server, and
 # StructFormat=JSONQ quotes numeric-looking values so that a model such as 1.50 is not reported as the number 1.5.
 COMMON_ARGS = (
@@ -45,6 +47,7 @@ COMMON_ARGS = (
     "filename=utf8",
     *DATE_TAGS,
     *CAMERA_TAGS,
+    *DURATION_TAGS,
 )
 
 

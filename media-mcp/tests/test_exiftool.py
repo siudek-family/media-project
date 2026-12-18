@@ -35,10 +35,24 @@ def test_client_reads_date_tags_under_g1_keys(client: ExiftoolClient, tmp_path: 
     missing = tmp_path / "missing.jpg"
     tags = client.read_tags([png, mp4, mov, camera, missing])
     assert tags[png] == {"ExifIFD:DateTimeOriginal": "2020:05:12 14:30:15", "PNG:CreationTime": "2019:01:01 00:00:00"}
-    assert tags[mp4] == {"QuickTime:CreateDate": "2020:05:12 12:30:15", "Track1:MediaCreateDate": "2020:05:12 12:30:16"}
+    assert tags[mp4] == {
+        "QuickTime:CreateDate": "2020:05:12 12:30:15",
+        "Track1:MediaCreateDate": "2020:05:12 12:30:16",
+        "QuickTime:Duration": "1",
+    }
     assert tags[mov]["Keys:CreationDate"] == "2020:05:12 14:30:15+02:00"
     assert tags[camera]["UserData:Make"] == "NIKON DIGITAL CAMERA" and tags[camera]["UserData:Model"] == "S3"
     assert missing not in tags
+
+
+@requires_exiftool
+def test_android_video_read_by_exiftool_gets_the_start_time_from_its_name(client: ExiftoolClient, tmp_path: Path) -> None:
+    # The fixture video lasts one second, so the recording that ended at 14:30:15 local time started at 14:30:14.
+    mp4 = write_mp4(tmp_path / "VID_20200512_143014.mp4", datetime(2020, 5, 12, 12, 30, 15), None)
+    tags = client.read_tags([mp4])[mp4]
+    assert capture_date(tags, WARSAW, name=mp4.name) == CaptureDate(
+        datetime(2020, 5, 12, 14, 30, 14), "QuickTime:CreateDate - QuickTime:Duration"
+    )
 
 
 @requires_exiftool
