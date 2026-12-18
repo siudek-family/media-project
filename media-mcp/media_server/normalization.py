@@ -92,6 +92,8 @@ _RECORDING_START = re.compile(r"(?:VID_)?([0-9]{8}_[0-9]{6})(?![0-9])")
 # How far the start in the name may be from the QuickTime end time minus the video length, in seconds.
 _RECORDING_START_TOLERANCE = 3
 _DURATION_KEY = "QuickTime:Duration"
+# A stem of only yyyyMMdd_HHmmss, as phone galleries name a photo they save again after the capture.
+_SAVE_TIME = re.compile(r"[0-9]{8}_[0-9]{6}")
 
 _DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
 
@@ -430,6 +432,19 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     return stem
 
 
+def _saved_later(stem: str, moment: datetime) -> bool:
+    """True when the stem is only a day and full time, `_` or whitespace between, later than the latest that still repeats
+    `moment`."""
+    compact = _WHITESPACE.sub("_", stem)
+    if _SAVE_TIME.fullmatch(compact) is None:
+        return False
+    try:
+        written = datetime.strptime(compact, "%Y%m%d_%H%M%S")
+    except ValueError:
+        return False
+    return (written - moment.replace(tzinfo=None)).total_seconds() > _TIME_TOLERANCE[-1]
+
+
 def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo = DEFAULT_ZONE) -> str | None:
     """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
 
@@ -440,6 +455,10 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     `20141026_006 1.jpg` and `20141026_006 (2).jpg` become `20141026-094654-1.006.jpg` next to `20141026-094654.006.jpg`.
     `taken` holds case-folded names of the other files in the folder. `zone` is the time zone of `moment`, for leading
     dates written in UTC. None when the stem is empty after normalization.
+
+    A stem of only `yyyyMMdd_HHmmss` later than the time that still repeats `moment` is the time a phone gallery saved
+    the photo again: it is left out too, so `20171025_181755.jpg` captured at 18:17:10 becomes `20171025-181710-1.jpg`
+    next to the original `20171025-181710.jpg`, and `20171218-152933.jpeg` when it is the only version.
     """
     suffix = PurePosixPath(name).suffix
     stem = _repaired_stem(name[: len(name) - len(suffix)])
@@ -447,7 +466,7 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
         return None
     prefix = f"{moment:%Y%m%d-%H%M%S}"
     # Before whitespace becomes `_`, since a space does not separate a date from the rest of the name.
-    remainder = without_matching_date(stem, moment, zone)
+    remainder = "" if _saved_later(stem, moment) else without_matching_date(stem, moment, zone)
     if (copy := _COPY_MARKER.fullmatch(stem)) is not None:
         # A copy of a file whose leading date is left out gets the original's name, and with it the next free -N suffix.
         unmarked = without_matching_date(copy.group(1), moment, zone)
