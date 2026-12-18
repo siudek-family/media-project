@@ -47,10 +47,10 @@ It does not read arbitrary file contents (only embedded date metadata of rename 
 
 ### Dev container: three containers
 
-The dev container (`../.devcontainer/`) runs as three Docker Compose services so that the AI tools in the workspace cannot read the media library directly:
+The dev container (`../.devcontainer/`) runs as three Docker Compose services so that the AI tools in the workspace cannot change the media library directly:
 
-- `dev` runs VS Code, Claude Code and Copilot CLI. It does **not** mount `/mnt/media`.
-- `media-mcp` is the only container that mounts the library. It runs this server from an image built from `media-mcp/Dockerfile` (build context: this folder), with `MEDIA_MCP_TRANSPORT=streamable-http`, and serves `http://media-mcp:8000/mcp` on the internal compose network only. The repository-root `.mcp.json` points Claude Code at that URL.
+- `dev` runs VS Code, Claude Code and Copilot CLI. It mounts the library **read-only** at `/mnt/media-ro`, for exiftool lookups, so the AI tools in it can read every file of the library but not change it.
+- `media-mcp` is the only container that can write to the library, mounted at `/mnt/media`. It runs this server from an image built from `media-mcp/Dockerfile` (build context: this folder), with `MEDIA_MCP_TRANSPORT=streamable-http`, and serves `http://media-mcp:8000/mcp` on the internal compose network only. The repository-root `.mcp.json` points Claude Code at that URL.
 - `telemetry` runs the Aspire Dashboard, which shows what `media-mcp` is doing (see [Telemetry](#telemetry)). It does not mount the library, but the telemetry it receives names media-relative paths.
 
 The server code is copied into the `media-mcp` image when it is built, so code changes made in `dev` take effect only after you rebuild that container. Review changes to `media_server/` before rebuilding. The index is held in memory only and needs no volume; it is rebuilt each time the container starts.
@@ -233,9 +233,9 @@ A date at the start of the stem that only repeats the name date is left out, tog
 | The same day and time in UTC written as `yyyyMMdd_HHmmssfff_iOS`, taken by a phone in another time zone (UTC+3) | `20061020_171154000_iOS.jpg` | `20061020-201154.jpg` |
 | The same day with a Windows Phone counter, `WP_yyyyMMdd_nnn` | `WP_20061020_001.jpg`, `WP_20061020_001_HDR.jpg` | `20061020-201154.001.jpg`, `20061020-201154.001_HDR.jpg` |
 | A Windows Phone Smart Shoot photo, `WP_yyyyMMdd_HH_mm_ss_SmartShoot`, saved up to a minute later or one second earlier | `WP_20061020_20_12_30_SmartShoot.jpg` | `20061020-201154.SmartShoot.jpg` |
-| A Lumia Camera mode photo, `yyyyMMdd_HH_mm_ss_Selfie`, `_Pro` or `_Smart`, saved up to two minutes later or one second earlier | `20061020_20_13_10_Selfie.jpg`, `20061020_20_11_55_Pro.jpg` | `20061020-201154.Selfie.jpg`, `20061020-201154.Pro.jpg` |
+| A Lumia Camera mode photo, `yyyyMMdd_HH_mm_ss_Selfie`, `_Pro` or `_Smart`, also with the `WP_` prefix of the phone's own copy, saved up to two minutes later or three seconds earlier | `20061020_20_13_10_Selfie.jpg`, `20061020_20_11_55_Pro.jpg`, `WP_20061020_20_11_55_Pro.jpg` | `20061020-201154.Selfie.jpg`, `20061020-201154.Pro.jpg`, `20061020-201154.Pro.jpg` |
 | The same day and time written as `yyyyMMdd HH.mm.ss` | `20061020 20.11.55.jpg` | `20061020-201154.jpg` |
-| A copy marker after a date that is left out, next to the original | `20061020_001 1.jpg` | `20061020-201154-1.001.jpg` |
+| A copy marker after a date that is left out, next to the original | `20061020_001 1.jpg`, `20061020_001 (2).jpg` | `20061020-201154-1.001.jpg` |
 | A counter, a range of days that holds the capture day and a title, `nnn_d-d.M.yyyy_title` | `001_19-21.10.2006_Kazimierz.jpg`, `001_20.10.2006.jpg` | `20061020-201154.001.jpg` |
 | A day and time written as `yyyy-MM-dd HH.mm.ss` more than three seconds later or one second earlier than the capture time | `2006-10-20 20.11.58.jpg` | `20061020-201154.2006-10-20_20.11.58.jpg` |
 | The same day and a shorter number, which may be a counter | `20061020_2011.jpg`, `20061020_0012.jpg` | `20061020-201154.2011.jpg`, `20061020-201154.0012.jpg` |
