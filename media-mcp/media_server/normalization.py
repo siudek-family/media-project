@@ -11,7 +11,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -88,6 +88,9 @@ _ZONE_STEP = timedelta(minutes=15)
 _EARLIEST_OFFSET = timedelta(hours=-12)
 _LATEST_OFFSET = timedelta(hours=14)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
+# A leading UTC date and time with milliseconds as the Pixel camera names photos (yyyyMMdd_HHmmssfff, optionally .NIGHT
+# or another mode after a dot), no digit after it, and the rest of the stem.
+_PIXEL_UTC_FORM = re.compile(r"([0-9]{8}_[0-9]{6})[0-9]{3}(?![0-9])(.*)", re.DOTALL)
 # A counter, a day or a range of days in one month written d[-d].M.yyyy, and a title, as album exports name photos
 # (001_15-17.08.2014_Kazimierz).
 # A leading yyyyMMdd_HHmmss, also after VID_, that Android phones give a video at the start of recording.
@@ -146,6 +149,11 @@ _TAG_PRIORITY: tuple[tuple[re.Pattern[str], bool], ...] = tuple(
         (r"PNG:CreationTime", False),
     )
 )
+
+# An XMP DateCreated at noon, which holds only the day when a date is corrected by hand, and the tag read in its place.
+_XMP_DATE_CREATED = re.compile(r"XMP-[\w-]+:DateCreated")
+_NOON = time(12)
+_USER_DATA_ORIGINAL = "UserData:DateTimeOriginal"
 
 
 @dataclass(frozen=True)
@@ -362,6 +370,11 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     keeps only the counter when the day of `moment` is in that range: `001_15-17.08.2014_Kazimierz` becomes `001` on
     2014-08-16.
 
+    A leading `yyyyMMdd_HHmmssfff` with no digit after it, as the Pixel camera names photos, is a UTC time too: it is
+    converted to `zone` only and left out when it then matches, also before a mode after a dot, which is kept without the
+    dot: `20061020_181154123` and `20061020_181154123.NIGHT` become nothing and `NIGHT` at 2006-10-20 20:11:54 in
+    Europe/Warsaw. When it does not match, the stem is judged as written.
+
     A `BURSTyyyyMMddHHmmssfff` anywhere in the stem keeps only `BURST` when its day and time match as above:
     `00000IMG_00000_BURST20061020201154123_COVER` becomes `00000IMG_00000_BURST_COVER`. A matching day followed by `-`
     and a counter that ends the stem keeps only the counter: three digits, or one or two no greater than the day, since a
@@ -400,6 +413,17 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
                 if (shortened := without_matching_date(compact, moment, zone)) != compact:
                     return shortened
         return stem
+    if (pixel := _PIXEL_UTC_FORM.fullmatch(stem)) is not None:
+        try:
+            written = datetime.strptime(pixel.group(1), "%Y%m%d_%H%M%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            written = None
+        if written is not None:
+            rest = pixel.group(2)
+            # A mode after a dot (.NIGHT) is separated like `_`, so it is kept without the dot.
+            compact = f"{written.astimezone(zone):%Y%m%d_%H%M%S}" + ("_" + rest[1:] if rest.startswith(".") else rest)
+            if (shortened := without_matching_date(compact, moment, zone)) != compact:
+                return shortened
     for pattern, (earliest, latest) in ((_SMART_SHOOT, _SMART_SHOOT_TOLERANCE), (_CAMERA_MODE, _CAMERA_MODE_TOLERANCE)):
         if (saved := pattern.fullmatch(stem)) is not None:
             try:
@@ -655,6 +679,9 @@ def capture_date(
     the end or a time up to a minute before the start: the time in the name is the capture time when the date minus
     `Duration` is within three seconds of it, or the date itself is from a minute before it to three seconds after it,
     reported as `file name near` the tag.
+
+    An XMP `DateCreated` of exactly 12:00:00 is a day written without its time, as when a wrong video date is corrected
+    by hand: UserData `DateTimeOriginal` on the same day, which iPhone videos hold, is the capture time instead.
     """
     local = is_local_time_camera(tags, local_cameras)
     for pattern, utc in _TAG_PRIORITY:
@@ -667,7 +694,16 @@ def capture_date(
             if utc and not local and (recorded := _parse(tags[key], True, _UTC)) is not None:
                 if (start := _recording_start(name, moment, recorded, tags, key, zone)) is not None:
                     return start
+            if _XMP_DATE_CREATED.fullmatch(key) and moment.time() == _NOON and (later := _same_day_recording(tags, moment, zone)):
+                return later
             return CaptureDate(moment, key)
+    return None
+
+
+def _same_day_recording(tags: Mapping[str, object], noon: datetime, zone: ZoneInfo) -> CaptureDate | None:
+    """UserData `DateTimeOriginal` when it is on the day of an XMP `DateCreated` written as noon, which holds only the day."""
+    if (moment := _parse(tags.get(_USER_DATA_ORIGINAL), False, zone)) is not None and moment.date() == noon.date():
+        return CaptureDate(moment, _USER_DATA_ORIGINAL)
     return None
 
 

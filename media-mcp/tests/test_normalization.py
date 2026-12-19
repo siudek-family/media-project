@@ -204,6 +204,31 @@ def test_exif_and_keys_dates_precede_xmp(key: str) -> None:
     assert capture_date(tags, WARSAW) == CaptureDate(datetime(2020, 5, 12, 14, 30, 15), key)
 
 
+def test_userdata_time_replaces_a_noon_xmp_date_on_the_same_day() -> None:
+    # 2020/01/20200125 IMG_1328.mp4: the day was corrected in XMP, the iPhone time is in UserData
+    tags = {
+        "QuickTime:CreateDate": "2020:10:29 19:27:07",
+        "UserData:DateTimeOriginal": "2020:01:25 14:21:56+01:00",
+        "XMP-photoshop:DateCreated": "2020:01:25 12:00:00+01:00",
+    }
+    assert capture_date(tags, WARSAW) == CaptureDate(datetime(2020, 1, 25, 14, 21, 56), "UserData:DateTimeOriginal")
+
+
+@pytest.mark.parametrize(
+    ("xmp", "user_data"),
+    [
+        ("2020:01:25 12:00:00+01:00", "2020:01:24 14:21:56+01:00"),
+        ("2020:01:25 12:00:01+01:00", "2020:01:25 14:21:56+01:00"),
+        ("2020:01:25 12:00:00+01:00", None),
+    ],
+)
+def test_xmp_date_is_kept_unless_noon_with_userdata_on_the_same_day(xmp: str, user_data: str | None) -> None:
+    tags = {"XMP-photoshop:DateCreated": xmp, "QuickTime:CreateDate": "2020:10:29 19:27:07"}
+    if user_data is not None:
+        tags["UserData:DateTimeOriginal"] = user_data
+    assert capture_date(tags, WARSAW).source_tag == "XMP-photoshop:DateCreated"
+
+
 def test_xmp_date_without_a_time_is_skipped() -> None:
     tags = {"XMP-photoshop:DateCreated": "2019:08:10", "QuickTime:CreateDate": "2020:11:09 11:00:28"}
     assert capture_date(tags, WARSAW).source_tag == "QuickTime:CreateDate"
@@ -942,6 +967,30 @@ def test_leading_date_that_matches_is_left_out(name: str, moment: datetime, expe
 def test_name_with_a_leading_date_left_out_is_stable(name: str, moment: datetime, expected: str) -> None:
     proposed = normalized_name(name, moment, set())
     assert find_format_fixes([f"2006/10/{proposed}"]) == CandidateLists()
+
+
+PIXEL_UTC_NAMES = [
+    # The Pixel 2 names photos with the UTC time and milliseconds (2020/12, 2021/01, UTC+1 in winter)
+    ("20210113_090544479.jpg", datetime(2021, 1, 13, 10, 5, 44), "20210113-100544.jpg"),
+    ("20210113_163012966.jpg", datetime(2021, 1, 13, 17, 30, 13), "20210113-173013.jpg"),
+    ("20201204_190319447.NIGHT.jpg", datetime(2020, 12, 4, 20, 3, 19), "20201204-200319.NIGHT.jpg"),
+    ("20061020_181154123.jpg", CAMERA_MOMENT, "20061020-201154.jpg"),
+    ("20061020_221154123_PORTRAIT.jpg", datetime(2006, 10, 21, 0, 11, 54), "20061021-001154.PORTRAIT.jpg"),
+    # A time that does not match after the conversion is judged as written
+    ("20061020_201154123.jpg", CAMERA_MOMENT, "20061020-201154.201154123.jpg"),
+    ("20061020_171154123.jpg", CAMERA_MOMENT, "20061020-201154.171154123.jpg"),
+    ("20061020_1811541234.jpg", CAMERA_MOMENT, "20061020-201154.1811541234.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), PIXEL_UTC_NAMES)
+def test_pixel_utc_time(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), PIXEL_UTC_NAMES)
+def test_name_without_pixel_utc_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
 
 
 BURST_AND_COUNTER_NAMES = [
