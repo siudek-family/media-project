@@ -823,8 +823,8 @@ def test_short_name_collides_with_another_file() -> None:
 
 
 def test_stem_date_differs_from_the_capture_date() -> None:
-    later = datetime(2026, 12, 2, 23, 3, 18)
-    assert normalized_name("20261202_230315.jpg", later, set()) == "20261202-230318.20261202_230315.jpg"
+    later = datetime(2026, 12, 2, 23, 3, 26)
+    assert normalized_name("20261202_230315.jpg", later, set()) == "20261202-230326.20261202_230315.jpg"
 
 
 @pytest.mark.parametrize(
@@ -895,12 +895,17 @@ LEADING_DATE_NAMES = [
     ("20061020_20-22_Wycieczka.jpg", CAMERA_MOMENT, "20061020-201154.20-22_Wycieczka.jpg"),
     ("20061020_201154_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     ("20061020_201158_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201158_001.jpg"),
-    ("20061020_201151_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201151_001.jpg"),
-    # A full time up to three seconds later or two seconds earlier still repeats the capture time, even across midnight
+    ("20061020_201143_001.jpg", CAMERA_MOMENT, "20061020-201154.20061020_201143_001.jpg"),
+    # A full time up to three seconds later or ten seconds earlier still repeats the capture time, even across midnight
     ("20061020_201152_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     # The Lenovo K6 Note names a photo two seconds before its EXIF time (2017/04)
     ("20170422_085713.jpg", datetime(2017, 4, 22, 8, 57, 15), "20170422-085715.jpg"),
     ("IMG_20170422_134726.jpg", datetime(2017, 4, 22, 13, 47, 28), "20170422-134728.jpg"),
+    # The Mi Note 10 Pro names a photo when the shutter is pressed, up to six seconds before its EXIF time (2020/03)
+    ("20200318_200837.jpg", datetime(2020, 3, 18, 20, 8, 40), "20200318-200840.jpg"),
+    ("20200324_135207.jpg", datetime(2020, 3, 24, 13, 52, 13), "20200324-135213.jpg"),
+    ("20061020_201144_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
+    ("20061020_235955_x.jpg", datetime(2006, 10, 21, 0, 0, 5), "20061021-000005.x.jpg"),
     ("20061020_201155_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     ("20061020_201157_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
     ("20061020_201153_001.jpg", CAMERA_MOMENT, "20061020-201154.001.jpg"),
@@ -1079,7 +1084,7 @@ DASHED_DATE_TIME_NAMES = [
     ("2010-08-27 17.19.26.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.jpg"),
     ("2010-08-27 17.19.28.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.jpg"),
     ("2010-08-27 17.19.29.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.29.jpg"),
-    ("2010-08-27 17.19.22.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.22.jpg"),
+    ("2010-08-27 17.19.14.jpg", datetime(2010, 8, 27, 17, 19, 25), "20100827-171925.2010-08-27_17.19.14.jpg"),
     ("2010-08-28 17.59.38.jpg", datetime(2010, 8, 29, 0, 10), "20100829-001000.2010-08-28_17.59.38.jpg"),
     ("2010-08-28.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28.jpg"),
     ("2010-08-28 Wakacje.jpg", DROPBOX_MOMENT, "20100828-175938.2010-08-28_Wakacje.jpg"),
@@ -1103,7 +1108,7 @@ PHONE_DATE_TIME_NAMES = [
     ("data-2011-11-6-17-50-58.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.3gp"),
     ("data-2011-11-27-22-39-37.3gp", datetime(2011, 11, 27, 22, 39, 37), "20111127-223937.3gp"),
     ("data-2011-11-6-7-5-8_x.3gp", datetime(2011, 11, 6, 7, 5, 8), "20111106-070508.x.3gp"),
-    ("data-2011-11-6-17-50-56.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-56.3gp"),
+    ("data-2011-11-6-17-50-48.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-48.3gp"),
     ("data-2011-11-6-17-50-588.3gp", datetime(2011, 11, 6, 17, 50, 58), "20111106-175058.data-2011-11-6-17-50-588.3gp"),
 ]
 
@@ -1242,7 +1247,7 @@ IOS_OTHER_ZONE_NAMES = [
     ("20150812_134120000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
     ("20150812_134122000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
     ("20150812_134118000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.jpg"),
-    ("20150812_134116000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.20150812_134116000_iOS.jpg"),
+    ("20150812_134108000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.20150812_134108000_iOS.jpg"),
     ("20150812_134123000_iOS.jpg", GREEK_MOMENT, WARSAW, "20150812-164119.20150812_134123000_iOS.jpg"),
     ("20150812_134119000_iOS.jpg", datetime(2015, 8, 13, 3, 41, 19), WARSAW, "20150813-034119.jpg"),
     ("20150812_134119000_iOS.jpg", datetime(2015, 8, 13, 4, 41, 19), WARSAW, "20150813-044119.20150812_134119000_iOS.jpg"),
@@ -1606,7 +1611,7 @@ SAVED_LATER_NAMES = [
 ]
 # An earlier time, more text, another form or an invalid time keep the stem as before.
 NOT_SAVED_LATER_NAMES = [
-    ("20171218_152930.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_152930.jpg"),
+    ("20171218_152922.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_152922.jpg"),
     ("20171218_152951_x.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_152951_x.jpg"),
     ("IMG_20171218_152951.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.IMG_20171218_152951.jpg"),
     ("20171218_152951 1.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_152951_1.jpg"),
