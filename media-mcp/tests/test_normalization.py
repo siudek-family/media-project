@@ -944,6 +944,30 @@ def test_name_with_a_leading_date_left_out_is_stable(name: str, moment: datetime
     assert find_format_fixes([f"2006/10/{proposed}"]) == CandidateLists()
 
 
+PIXEL_UTC_NAMES = [
+    # The Pixel 2 names photos with the UTC time and milliseconds (2020/12, 2021/01, UTC+1 in winter)
+    ("20210113_090544479.jpg", datetime(2021, 1, 13, 10, 5, 44), "20210113-100544.jpg"),
+    ("20210113_163012966.jpg", datetime(2021, 1, 13, 17, 30, 13), "20210113-173013.jpg"),
+    ("20201204_190319447.NIGHT.jpg", datetime(2020, 12, 4, 20, 3, 19), "20201204-200319.NIGHT.jpg"),
+    ("20061020_181154123.jpg", CAMERA_MOMENT, "20061020-201154.jpg"),
+    ("20061020_221154123_PORTRAIT.jpg", datetime(2006, 10, 21, 0, 11, 54), "20061021-001154.PORTRAIT.jpg"),
+    # A time that does not match after the conversion is judged as written
+    ("20061020_201154123.jpg", CAMERA_MOMENT, "20061020-201154.201154123.jpg"),
+    ("20061020_171154123.jpg", CAMERA_MOMENT, "20061020-201154.171154123.jpg"),
+    ("20061020_1811541234.jpg", CAMERA_MOMENT, "20061020-201154.1811541234.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), PIXEL_UTC_NAMES)
+def test_pixel_utc_time(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), PIXEL_UTC_NAMES)
+def test_name_without_pixel_utc_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
 BURST_AND_COUNTER_NAMES = [
     # Google Camera burst and portrait photos repeat the capture time after BURST (2019/07, 2020/04)
     (

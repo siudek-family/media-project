@@ -232,7 +232,9 @@ def get_rename_candidates() -> str:
     2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg, and so do IMG_ or VID_yyyyMMdd_HHmmss, data-yyyy-M-d-H-mm-ss and
     yyyy-MM-dd-HHmmss:
     IMG_20061020_201154.jpg becomes 20061020-201154.jpg; yyyyMMdd_HHmmssfff_iOS is a UTC time converted to the configured time
-    zone first, or else to any offset of whole quarter hours from UTC-12:00 to UTC+14:00 that matches; WP_yyyyMMdd_nnn keeps
+    zone first, or else to any offset of whole quarter hours from UTC-12:00 to UTC+14:00 that matches; yyyyMMdd_HHmmssfff, as
+    the Pixel camera names photos, is a UTC time converted to the configured zone only, and a mode after it such as .NIGHT
+    is kept without the dot: 20061020_181154123.NIGHT.jpg becomes 20061020-201154.NIGHT.jpg; WP_yyyyMMdd_nnn keeps
     only the counter: WP_20061020_001.jpg becomes 20061020-201154.001.jpg;
     WP_yyyyMMdd_HH_mm_ss_SmartShoot up to a minute later keeps only SmartShoot;
     yyyyMMdd_HH_mm_ss_Selfie (or _Pro, _Smart, _Rich, also after WP_) up to two minutes later keeps only the mode,

@@ -88,6 +88,9 @@ _ZONE_STEP = timedelta(minutes=15)
 _EARLIEST_OFFSET = timedelta(hours=-12)
 _LATEST_OFFSET = timedelta(hours=14)
 _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3}_iOS(.*)", re.DOTALL)
+# A leading UTC date and time with milliseconds as the Pixel camera names photos (yyyyMMdd_HHmmssfff, optionally .NIGHT
+# or another mode after a dot), no digit after it, and the rest of the stem.
+_PIXEL_UTC_FORM = re.compile(r"([0-9]{8}_[0-9]{6})[0-9]{3}(?![0-9])(.*)", re.DOTALL)
 # A counter, a day or a range of days in one month written d[-d].M.yyyy, and a title, as album exports name photos
 # (001_15-17.08.2014_Kazimierz).
 # A leading yyyyMMdd_HHmmss, also after VID_, that Android phones give a video at the start of recording.
@@ -362,6 +365,11 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     keeps only the counter when the day of `moment` is in that range: `001_15-17.08.2014_Kazimierz` becomes `001` on
     2014-08-16.
 
+    A leading `yyyyMMdd_HHmmssfff` with no digit after it, as the Pixel camera names photos, is a UTC time too: it is
+    converted to `zone` only and left out when it then matches, also before a mode after a dot, which is kept without the
+    dot: `20061020_181154123` and `20061020_181154123.NIGHT` become nothing and `NIGHT` at 2006-10-20 20:11:54 in
+    Europe/Warsaw. When it does not match, the stem is judged as written.
+
     A `BURSTyyyyMMddHHmmssfff` anywhere in the stem keeps only `BURST` when its day and time match as above:
     `00000IMG_00000_BURST20061020201154123_COVER` becomes `00000IMG_00000_BURST_COVER`. A matching day followed by `-`
     and a counter that ends the stem keeps only the counter: three digits, or one or two no greater than the day, since a
@@ -400,6 +408,17 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
                 if (shortened := without_matching_date(compact, moment, zone)) != compact:
                     return shortened
         return stem
+    if (pixel := _PIXEL_UTC_FORM.fullmatch(stem)) is not None:
+        try:
+            written = datetime.strptime(pixel.group(1), "%Y%m%d_%H%M%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            written = None
+        if written is not None:
+            rest = pixel.group(2)
+            # A mode after a dot (.NIGHT) is separated like `_`, so it is kept without the dot.
+            compact = f"{written.astimezone(zone):%Y%m%d_%H%M%S}" + ("_" + rest[1:] if rest.startswith(".") else rest)
+            if (shortened := without_matching_date(compact, moment, zone)) != compact:
+                return shortened
     for pattern, (earliest, latest) in ((_SMART_SHOOT, _SMART_SHOOT_TOLERANCE), (_CAMERA_MODE, _CAMERA_MODE_TOLERANCE)):
         if (saved := pattern.fullmatch(stem)) is not None:
             try:
