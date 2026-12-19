@@ -39,6 +39,26 @@ def _is_case_only_rename(source: Path, destination: Path) -> bool:
     )
 
 
+def _drop_old_name(source: Path, destination: Path) -> None:
+    """Remove the source name after the file was linked to the destination. When that fails, for example while another
+    program holds the file open, the destination name is removed again, so the file keeps only its old name."""
+    try:
+        source.unlink()
+    except OSError as error:
+        try:
+            destination.unlink()
+        except OSError:
+            logger.error("Removing %s failed and so did undoing the new name %s", source.name, destination.name)
+            raise MediaAccessError(
+                f"The old name {source.name} could not be removed and the new name {destination.name} could not be undone; "
+                f"both names now lead to the same file, so remove {source.name} by hand."
+            ) from error
+        raise MediaAccessError(
+            f"{source.name} was not moved or renamed because its old name could not be removed ({error.strerror}); "
+            "the file may be in use by another program, so try again."
+        ) from error
+
+
 def _rename_case(source: Path, destination: Path) -> None:
     """Change only the case of a name (design D7). A rename between two names of one file may be a no-op on Linux, so
     when the directory does not show the new name alone afterwards, the file goes through a temporary name."""
@@ -444,7 +464,7 @@ class MediaFileService:
             os.rename(source, destination)
         else:
             os.link(source, destination, follow_symlinks=False)
-            source.unlink()
+            _drop_old_name(source, destination)
         return destination
 
     def rename_media_file(self, source_path: str, destination_path: str) -> str:

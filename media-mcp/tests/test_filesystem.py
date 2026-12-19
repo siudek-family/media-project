@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from media_server import filesystem, paths
-from media_server.errors import InvalidMediaPath, MediaConfigurationError
+from media_server.errors import InvalidMediaPath, MediaAccessError, MediaConfigurationError
 from media_server.filesystem import MediaFileService
 from media_server.media_index import DirectoryListing, DirectoryMetadata, ExcludedDirectory, FileMetadata, MediaIndexDiagnostic
 from media_server.media_root import MediaRoot
@@ -573,3 +573,43 @@ def test_list_directory_rejects_unsafe_or_missing_paths(service: MediaFileServic
     path = {"missing": "gone", "link": "link", "traversal": "../media"}[kind]
     result = service.list_directory(path)
     assert isinstance(result, MediaIndexDiagnostic) and str(tmp_path) not in result.message
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows renames in one step")
+def test_rename_keeps_only_the_old_name_when_it_cannot_be_removed(
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_root = tmp_path / "media"
+    (media_root / "photo.jpg").write_bytes(b"photo")
+    original = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.name == "photo.jpg":
+            raise PermissionError(13, "Permission denied")
+        original(self, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    with pytest.raises(MediaAccessError, match="try again"):
+        service.rename_media_file("photo.jpg", "20061020-201154.photo.jpg")
+
+    assert tree(media_root) == {"photo.jpg": b"photo"}
+    assert os.stat(media_root / "photo.jpg").st_nlink == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows renames in one step")
+def test_rename_names_the_file_to_fix_when_the_new_name_cannot_be_undone(
+    service: MediaFileService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_root = tmp_path / "media"
+    (media_root / "photo.jpg").write_bytes(b"photo")
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    with pytest.raises(MediaAccessError, match="remove photo.jpg by hand"):
+        service.rename_media_file("photo.jpg", "20061020-201154.photo.jpg")
+
+    assert tree(media_root) == {"photo.jpg": b"photo", "20061020-201154.photo.jpg": b"photo"}
