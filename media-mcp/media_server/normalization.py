@@ -94,6 +94,7 @@ _RECORDING_START = re.compile(r"(?:VID_)?([0-9]{8}_[0-9]{6})(?![0-9])")
 # How far the start in the name may be from the QuickTime end time minus the video length, in seconds.
 _RECORDING_START_TOLERANCE = 3
 _DURATION_KEY = "QuickTime:Duration"
+_UTC = ZoneInfo("UTC")
 # A leading yyyy-MM-dd-HHmmss that the iPhone voice recorder export gives an .m4a recording at its local start.
 _RECORDER_START = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})(?![0-9])")
 _RECORDER_SUFFIX = ".m4a"
@@ -554,12 +555,40 @@ def _length(tags: Mapping[str, object]) -> float | None:
     return length if 0 < length < float("inf") else None
 
 
-def _recording_start(name: str, end: datetime, tags: Mapping[str, object], key: str) -> CaptureDate | None:
+def _offset_text(offset: timedelta) -> str:
+    """An offset from UTC written as UTC+hh:mm or UTC-hh:mm."""
+    minutes = abs(offset) // timedelta(minutes=1)
+    return f"UTC{'-' if offset < timedelta(0) else '+'}{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _start_in_other_zone(start: datetime, utc: datetime, length: float | None, zone: ZoneInfo, key: str) -> CaptureDate | None:
+    """The start time in an Android video name when it is the UTC date `utc` of `key` in another time zone, else None.
+
+    The QuickTime date minus the length, then the date itself, is taken as the start of recording: the name confirms it
+    when it is within three seconds of that start at an offset of whole quarter hours from UTC-12:00 to UTC+14:00 other
+    than the offset of `zone`, as a phone names the video in the zone it is in on a trip.
+    """
+    configured = utc.replace(tzinfo=timezone.utc).astimezone(zone).utcoffset()
+    starts = [(utc, key)] if length is None else [(utc - timedelta(seconds=length), f"{key} - {_DURATION_KEY}"), (utc, key)]
+    for recorded, source in starts:
+        difference = start - recorded
+        offset = round(difference / _ZONE_STEP) * _ZONE_STEP
+        if (
+            offset != configured
+            and _EARLIEST_OFFSET <= offset <= _LATEST_OFFSET
+            and abs((difference - offset).total_seconds()) <= _RECORDING_START_TOLERANCE
+        ):
+            return CaptureDate(start, f"{source} at {_offset_text(offset)}")
+    return None
+
+
+def _recording_start(name: str, end: datetime, utc: datetime, tags: Mapping[str, object], key: str, zone: ZoneInfo) -> CaptureDate | None:
     """The start time written in the name when the QuickTime date `end` read from `key` confirms it, else None.
 
     An Android video (`yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss`) is confirmed when `end` minus the length is within three
-    seconds of it. A voice recording `yyyy-MM-dd-HHmmss….m4a` is confirmed the same way, or when `end` is from a minute
-    before the start to three seconds after it.
+    seconds of it, or else when the same date in UTC, `utc`, confirms it in another time zone. A voice recording
+    `yyyy-MM-dd-HHmmss….m4a` is confirmed when `end` minus the length is within three seconds of it, or when `end` is from
+    a minute before the start to three seconds after it.
     """
     if (android := _RECORDING_START.match(name)) is not None:
         written, form = android.group(1), "%Y%m%d_%H%M%S"
@@ -574,8 +603,10 @@ def _recording_start(name: str, end: datetime, tags: Mapping[str, object], key: 
     length = _length(tags)
     if length is not None and abs((end - timedelta(seconds=length) - start).total_seconds()) <= _RECORDING_START_TOLERANCE:
         return CaptureDate(start, f"{key} - {_DURATION_KEY}")
+    if android is not None:
+        return _start_in_other_zone(start, utc, length, zone, key)
     earliest, latest = _RECORDER_NEAR_START
-    if android is None and earliest <= (end - start).total_seconds() <= latest:
+    if earliest <= (end - start).total_seconds() <= latest:
         return CaptureDate(start, f"file name near {key}")
     return None
 
@@ -588,7 +619,10 @@ def capture_date(
     QuickTime dates of a listed camera are local wall-clock time and are used as written instead of converted from UTC.
     A QuickTime date converted from UTC is the end of recording on Android phones: when `name` starts with
     `yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss` and that time is within three seconds of the date minus QuickTime
-    `Duration`, the time in the name is the capture time, reported as taken from both tags. The iPhone voice recorder
+    `Duration`, the time in the name is the capture time, reported as taken from both tags. When it is not, the name time
+    is still the capture time when it is within three seconds of the UTC date minus `Duration`, or of the UTC date
+    itself, at another offset of whole quarter hours from UTC-12:00 to UTC+14:00, reported with ` at UTC+hh:mm` after the
+    tags, as a phone names a video in the time zone it is in on a trip. The iPhone voice recorder
     export names an `.m4a` recording `yyyy-MM-dd-HHmmss` at its local start and writes into QuickTime `CreateDate` either
     the end or a time up to a minute before the start: the time in the name is the capture time when the date minus
     `Duration` is within three seconds of it, or the date itself is from a minute before it to three seconds after it,
@@ -602,8 +636,9 @@ def capture_date(
             moment = _parse(tags[key], utc and not local, zone)
             if moment is None:
                 continue
-            if utc and not local and (start := _recording_start(name, moment, tags, key)) is not None:
-                return start
+            if utc and not local and (recorded := _parse(tags[key], True, _UTC)) is not None:
+                if (start := _recording_start(name, moment, recorded, tags, key, zone)) is not None:
+                    return start
             return CaptureDate(moment, key)
     return None
 
