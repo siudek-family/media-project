@@ -204,6 +204,31 @@ def test_exif_and_keys_dates_precede_xmp(key: str) -> None:
     assert capture_date(tags, WARSAW) == CaptureDate(datetime(2020, 5, 12, 14, 30, 15), key)
 
 
+def test_userdata_time_replaces_a_noon_xmp_date_on_the_same_day() -> None:
+    # 2020/01/20200125 IMG_1328.mp4: the day was corrected in XMP, the iPhone time is in UserData
+    tags = {
+        "QuickTime:CreateDate": "2020:10:29 19:27:07",
+        "UserData:DateTimeOriginal": "2020:01:25 14:21:56+01:00",
+        "XMP-photoshop:DateCreated": "2020:01:25 12:00:00+01:00",
+    }
+    assert capture_date(tags, WARSAW) == CaptureDate(datetime(2020, 1, 25, 14, 21, 56), "UserData:DateTimeOriginal")
+
+
+@pytest.mark.parametrize(
+    ("xmp", "user_data"),
+    [
+        ("2020:01:25 12:00:00+01:00", "2020:01:24 14:21:56+01:00"),
+        ("2020:01:25 12:00:01+01:00", "2020:01:25 14:21:56+01:00"),
+        ("2020:01:25 12:00:00+01:00", None),
+    ],
+)
+def test_xmp_date_is_kept_unless_noon_with_userdata_on_the_same_day(xmp: str, user_data: str | None) -> None:
+    tags = {"XMP-photoshop:DateCreated": xmp, "QuickTime:CreateDate": "2020:10:29 19:27:07"}
+    if user_data is not None:
+        tags["UserData:DateTimeOriginal"] = user_data
+    assert capture_date(tags, WARSAW).source_tag == "XMP-photoshop:DateCreated"
+
+
 def test_xmp_date_without_a_time_is_skipped() -> None:
     tags = {"XMP-photoshop:DateCreated": "2019:08:10", "QuickTime:CreateDate": "2020:11:09 11:00:28"}
     assert capture_date(tags, WARSAW).source_tag == "QuickTime:CreateDate"

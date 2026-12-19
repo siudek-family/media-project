@@ -11,7 +11,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -149,6 +149,11 @@ _TAG_PRIORITY: tuple[tuple[re.Pattern[str], bool], ...] = tuple(
         (r"PNG:CreationTime", False),
     )
 )
+
+# An XMP DateCreated at noon, which holds only the day when a date is corrected by hand, and the tag read in its place.
+_XMP_DATE_CREATED = re.compile(r"XMP-[\w-]+:DateCreated")
+_NOON = time(12)
+_USER_DATA_ORIGINAL = "UserData:DateTimeOriginal"
 
 
 @dataclass(frozen=True)
@@ -674,6 +679,9 @@ def capture_date(
     the end or a time up to a minute before the start: the time in the name is the capture time when the date minus
     `Duration` is within three seconds of it, or the date itself is from a minute before it to three seconds after it,
     reported as `file name near` the tag.
+
+    An XMP `DateCreated` of exactly 12:00:00 is a day written without its time, as when a wrong video date is corrected
+    by hand: UserData `DateTimeOriginal` on the same day, which iPhone videos hold, is the capture time instead.
     """
     local = is_local_time_camera(tags, local_cameras)
     for pattern, utc in _TAG_PRIORITY:
@@ -686,7 +694,16 @@ def capture_date(
             if utc and not local and (recorded := _parse(tags[key], True, _UTC)) is not None:
                 if (start := _recording_start(name, moment, recorded, tags, key, zone)) is not None:
                     return start
+            if _XMP_DATE_CREATED.fullmatch(key) and moment.time() == _NOON and (later := _same_day_recording(tags, moment, zone)):
+                return later
             return CaptureDate(moment, key)
+    return None
+
+
+def _same_day_recording(tags: Mapping[str, object], noon: datetime, zone: ZoneInfo) -> CaptureDate | None:
+    """UserData `DateTimeOriginal` when it is on the day of an XMP `DateCreated` written as noon, which holds only the day."""
+    if (moment := _parse(tags.get(_USER_DATA_ORIGINAL), False, zone)) is not None and moment.date() == noon.date():
+        return CaptureDate(moment, _USER_DATA_ORIGINAL)
     return None
 
 
