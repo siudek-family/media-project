@@ -31,6 +31,11 @@ An allowed offset SHALL be a whole number of quarter hours from UTC-12:00 to UTC
 - **WHEN** `20190804_134512.mp4` or `20190804_041512.mp4` has QuickTime `CreateDate` `2019:08:04 08:15:12` and `Duration` `8.759`, and the configured time zone is `Europe/Warsaw`
 - **THEN** its capture date is the time in the name, from `QuickTime:CreateDate at UTC+05:30` or `QuickTime:CreateDate at UTC-04:00`
 
+#### Scenario: Camera that writes local time as UTC
+- **WHEN** `2024/04/20240416_192119_028.MP4`, from a wildlife camera without make, model or time zone, has QuickTime `CreateDate` `2024:04:16 19:21:49` and `Duration` `30.1`, and the configured time zone is `Europe/Warsaw`
+- **THEN** its capture date is 2024-04-16 19:21:19 from `QuickTime:CreateDate - QuickTime:Duration at UTC+00:00`
+- **AND** its normalized name is `20240416-192119.028.mp4`
+
 #### Scenario: Voice recording
 - **WHEN** `2019-08-04-111512.m4a` has QuickTime `CreateDate` `2019:08:04 08:15:12` and `Duration` `8.759`, and the configured time zone is `Europe/Warsaw`
 - **THEN** its capture date is 2019-08-04 10:15:12 from `QuickTime:CreateDate`

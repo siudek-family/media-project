@@ -406,6 +406,15 @@ def test_android_video_takes_the_start_time_from_its_name_in_another_zone(
             datetime(2019, 8, 4, 4, 15, 12),
             "QuickTime:CreateDate at UTC-04:00",
         ),
+        # A wildlife camera that writes local time as UTC (real file from 2024/04).
+        (
+            "20240416_192119_028.MP4",
+            "2024:04:16 19:21:49",
+            "30.1",
+            WARSAW,
+            datetime(2024, 4, 16, 19, 21, 19),
+            "QuickTime:CreateDate - QuickTime:Duration at UTC+00:00",
+        ),
         # A trip to Warsaw with New York configured.
         (
             "20190804_101512.mp4",
