@@ -352,6 +352,105 @@ def test_start_in_the_name_does_not_override_a_local_or_primary_date() -> None:
     assert capture_date(nikon, WARSAW, NIKON_S3, "20170423_071505.mp4").source_tag == "QuickTime:CreateDate"
 
 
+# Android videos recorded on a trip: the name holds the local start, QuickTime CreateDate the start in UTC (real files
+# from 2019/08, recorded in Cyprus at UTC+03:00 while the configured zone is Europe/Warsaw at UTC+02:00).
+
+
+@pytest.mark.parametrize(
+    ("name", "created", "duration", "start"),
+    [
+        ("20190804_111512.mp4", "2019:08:04 08:15:12", "8.759", datetime(2019, 8, 4, 11, 15, 12)),
+        ("20190805_110803.mp4", "2019:08:05 08:08:03", "60.217", datetime(2019, 8, 5, 11, 8, 3)),
+        ("20190806_132352.mp4", "2019:08:06 10:23:52", "6.228", datetime(2019, 8, 6, 13, 23, 52)),
+        ("20190806_132438.mp4", "2019:08:06 10:24:38", "11.79", datetime(2019, 8, 6, 13, 24, 38)),
+        ("20190809_213228.mp4", "2019:08:09 18:32:28", "15.531", datetime(2019, 8, 9, 21, 32, 28)),
+        ("20190809_213311.mp4", "2019:08:09 18:33:11", "18.352", datetime(2019, 8, 9, 21, 33, 11)),
+        ("20190809_222408.mp4", "2019:08:09 19:24:08", "20.24", datetime(2019, 8, 9, 22, 24, 8)),
+        ("20190810_194026.mp4", "2019:08:10 16:40:26", "14.288", datetime(2019, 8, 10, 19, 40, 26)),
+        ("20190804_111512.mp4", "2019:08:04 08:15:14", None, datetime(2019, 8, 4, 11, 15, 12)),
+    ],
+)
+def test_android_video_takes_the_start_time_from_its_name_in_another_zone(
+    name: str, created: str, duration: str | None, start: datetime
+) -> None:
+    tags = {"QuickTime:CreateDate": created} | ({"QuickTime:Duration": duration} if duration else {})
+    assert capture_date(tags, WARSAW, name=name) == CaptureDate(start, "QuickTime:CreateDate at UTC+03:00")
+
+
+@pytest.mark.parametrize(
+    ("name", "created", "duration", "zone", "start", "source"),
+    [
+        # The end of recording in UTC, as at home, but the phone was at UTC+03:00.
+        (
+            "VID_20190804_111512.mp4",
+            "2019:08:04 08:15:21",
+            "8.759",
+            WARSAW,
+            datetime(2019, 8, 4, 11, 15, 12),
+            "QuickTime:CreateDate - QuickTime:Duration at UTC+03:00",
+        ),
+        # Half an hour and west of UTC.
+        (
+            "20190804_134512.mp4",
+            "2019:08:04 08:15:12",
+            "8.759",
+            WARSAW,
+            datetime(2019, 8, 4, 13, 45, 12),
+            "QuickTime:CreateDate at UTC+05:30",
+        ),
+        (
+            "20190804_041512.mp4",
+            "2019:08:04 08:15:12",
+            "8.759",
+            WARSAW,
+            datetime(2019, 8, 4, 4, 15, 12),
+            "QuickTime:CreateDate at UTC-04:00",
+        ),
+        # A trip to Warsaw with New York configured.
+        (
+            "20190804_101512.mp4",
+            "2019:08:04 08:15:12",
+            "8.759",
+            ZoneInfo("America/New_York"),
+            datetime(2019, 8, 4, 10, 15, 12),
+            "QuickTime:CreateDate at UTC+02:00",
+        ),
+    ],
+)
+def test_android_video_start_is_judged_at_any_quarter_hour_offset(
+    name: str, created: str, duration: str, zone: ZoneInfo, start: datetime, source: str
+) -> None:
+    tags = {"QuickTime:CreateDate": created, "QuickTime:Duration": duration}
+    assert capture_date(tags, zone, name=name) == CaptureDate(start, source)
+
+
+@pytest.mark.parametrize(
+    ("name", "tags"),
+    [
+        # Four seconds from the start at UTC+03:00 is too far, both from the date and from the date minus the length.
+        ("20190804_111512.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:16", "QuickTime:Duration": "8.759"}),
+        ("20190804_111512.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:08"}),
+        # More than fourteen hours ahead of UTC is no time zone.
+        ("20190805_001512.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:12"}),
+        # A name that only matches at a minute that is not a quarter hour.
+        ("20190804_112212.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:12"}),
+        # Voice recordings are named in the configured zone only.
+        ("2019-08-04-111512.m4a", {"QuickTime:CreateDate": "2019:08:04 08:15:12", "QuickTime:Duration": "8.759"}),
+    ],
+)
+def test_video_keeps_its_quicktime_time_without_a_start_in_any_zone(name: str, tags: dict[str, str]) -> None:
+    date = capture_date(tags, WARSAW, name=name)
+    assert date is not None
+    assert date.source_tag == "QuickTime:CreateDate"
+
+
+def test_android_video_from_another_zone_gets_the_start_time_name() -> None:
+    tags = {"QuickTime:CreateDate": "2019:08:04 08:15:12", "QuickTime:Duration": "8.759"}
+    date = capture_date(tags, WARSAW, name="20190804_111512.mp4")
+    assert date is not None
+    assert normalized_name("20190804_111512.mp4", date.time, set()) == "20190804-111512.mp4"
+
+
 def test_android_video_gets_the_start_time_name_without_a_repeated_date() -> None:
     date = capture_date(
         {"QuickTime:CreateDate": "2017:04:23 07:25:54", "QuickTime:Duration": "12.672"}, WARSAW, name="VID_20170423_092541.mp4"
