@@ -944,6 +944,50 @@ def test_name_with_a_leading_date_left_out_is_stable(name: str, moment: datetime
     assert find_format_fixes([f"2006/10/{proposed}"]) == CandidateLists()
 
 
+BURST_AND_COUNTER_NAMES = [
+    # Google Camera burst and portrait photos repeat the capture time after BURST (2019/07, 2020/04)
+    (
+        "20190801 00000PORTRAIT_00000_BURST20190801190731812.jpg",
+        datetime(2019, 8, 1, 19, 7, 31),
+        "20190801-190731.00000PORTRAIT_00000_BURST.jpg",
+    ),
+    (
+        "20190801 00100dPORTRAIT_00100_BURST20190801190731812_COVER.jpg",
+        datetime(2019, 8, 1, 19, 7, 31),
+        "20190801-190731.00100dPORTRAIT_00100_BURST_COVER.jpg",
+    ),
+    ("00000PORTRAIT_00000_BURST20200423195010987.jpg", datetime(2020, 4, 23, 19, 50, 11), "20200423-195011.00000PORTRAIT_00000_BURST.jpg"),
+    ("00000IMG_00000_BURST20061020201144123_COVER.jpg", CAMERA_MOMENT, "20061020-201154.00000IMG_00000_BURST_COVER.jpg"),
+    ("00000IMG_00000_BURST20061020201157999_COVER.jpg", CAMERA_MOMENT, "20061020-201154.00000IMG_00000_BURST_COVER.jpg"),
+    # A burst time outside the window, or without its milliseconds, is kept
+    ("00000IMG_00000_BURST20061020201143123.jpg", CAMERA_MOMENT, "20061020-201154.00000IMG_00000_BURST20061020201143123.jpg"),
+    ("00000IMG_00000_BURST20061020201158000.jpg", CAMERA_MOMENT, "20061020-201154.00000IMG_00000_BURST20061020201158000.jpg"),
+    ("IMG_BURST20061020201154.jpg", CAMERA_MOMENT, "20061020-201154.IMG_BURST20061020201154.jpg"),
+    ("IMG20240926174339_BURST001.jpg", datetime(2024, 9, 26, 17, 43, 39), "20240926-174339.IMG20240926174339_BURST001.jpg"),
+    # A counter after the day and a hyphen (2020/02, 2020/05)
+    ("20200216-1.JPEG", datetime(2020, 2, 16, 22, 15, 38), "20200216-221538.1.jpeg"),
+    ("20200531-003.jpg", datetime(2020, 5, 31, 16, 20, 27), "20200531-162027.003.jpg"),
+    ("20061020-20.jpg", CAMERA_MOMENT, "20061020-201154.20.jpg"),
+    ("20102006-07.jpg", CAMERA_MOMENT, "20061020-201154.07.jpg"),
+    # A greater number ends a range of days, a counter must end the stem, and the day must match
+    ("20061020-21.jpg", CAMERA_MOMENT, "20061020-201154.20061020-21.jpg"),
+    ("20061020-5_Wycieczka.jpg", CAMERA_MOMENT, "20061020-201154.20061020-5_Wycieczka.jpg"),
+    ("20061020-0001.jpg", CAMERA_MOMENT, "20061020-201154.20061020-0001.jpg"),
+    ("20061020_-_1.jpg", CAMERA_MOMENT, "20061020-201154.20061020_-_1.jpg"),
+    ("20210523-1.jpg", datetime(2021, 5, 22, 12, 3, 55), "20210522-120355.20210523-1.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), BURST_AND_COUNTER_NAMES)
+def test_burst_time_and_day_counter(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), BURST_AND_COUNTER_NAMES)
+def test_name_without_burst_time_or_day_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
 SPACED_DATE_NAMES = [
     ("20061020 Wakacje.jpg", "20061020-201154.Wakacje.jpg"),
     ("20061020 - Wakacje.jpg", "20061020-201154.Wakacje.jpg"),

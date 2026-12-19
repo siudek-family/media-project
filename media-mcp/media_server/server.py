@@ -240,7 +240,9 @@ def get_rename_candidates() -> str:
     yyyyMMdd HH.mm.ss counts as yyyyMMdd_HHmmss; a stem of only yyyyMMdd_HHmmss more than 3 s later, as a phone gallery
     saves a photo again, is left out too, with the next free -N next to the original; a copy marker such as " 1" or " (2)" at
     the end is left out with such a date: 20141026_006 1.jpg becomes 20141026-094654-1.006.jpg; nnn_d-d.M.yyyy_title keeps only the counter
-    nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a full time up to
+    nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a day, a hyphen
+    and a counter that ends the stem, three digits or a number no greater than the day, keep only the counter:
+    20061020-001.jpg becomes 20061020-201154.001.jpg; BURSTyyyyMMddHHmmssfff keeps only BURST when it matches; a full time up to
     3 s later or 10 s earlier still counts as the same) for up to 100
     files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool (an Android video
     named yyyyMMdd_HHmmss or VID_yyyyMMdd_HHmmss at the start of recording keeps that time when the QuickTime end time minus

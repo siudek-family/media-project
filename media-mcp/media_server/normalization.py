@@ -106,6 +106,11 @@ _RECORDER_NEAR_START = (-60, 3)
 _SAVE_TIME = re.compile(r"[0-9]{8}_[0-9]{6}")
 
 _DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
+# A burst marker with the day, time and milliseconds of the burst after it, as Google Camera names burst and portrait
+# photos (00000IMG_00000_BURST20190801190721924_COVER), split around the date and time.
+_BURST_TIME = re.compile(r"(.*BURST)([0-9]{14})[0-9]{3}(?![0-9])(.*)", re.DOTALL)
+# A counter of one to three digits after a hyphen that ends a stem right after its leading day (20200531-001).
+_DAY_COUNTER = re.compile(r"[0-9]{1,3}")
 
 Zone = Literal["month", "event", "reserved", "free"]
 
@@ -356,7 +361,19 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     A counter followed by `_`, a day or a range of days in one month written `d[-d].M.yyyy` and optionally `_` and a title
     keeps only the counter when the day of `moment` is in that range: `001_15-17.08.2014_Kazimierz` becomes `001` on
     2014-08-16.
+
+    A `BURSTyyyyMMddHHmmssfff` anywhere in the stem keeps only `BURST` when its day and time match as above:
+    `00000IMG_00000_BURST20061020201154123_COVER` becomes `00000IMG_00000_BURST_COVER`. A matching day followed by `-`
+    and a counter that ends the stem keeps only the counter: three digits, or one or two no greater than the day, since a
+    greater one ends a range of days: `20061020-001` and `20061020-2` become `001` and `2`, `20061020-21` is kept.
     """
+    if (burst := _BURST_TIME.fullmatch(stem)) is not None:
+        try:
+            written = datetime.strptime(burst.group(2), "%Y%m%d%H%M%S")
+        except ValueError:
+            written = None
+        if written is not None and (written - moment.replace(tzinfo=None)).total_seconds() in _TIME_TOLERANCE:
+            stem = burst.group(1) + burst.group(3)
     if (album := _DATED_ALBUM.fullmatch(stem)) is not None:
         counter, first, last, month, year = album.group(1, 2, 3, 4, 5)
         try:
@@ -415,12 +432,14 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     stamps = {(f"{when:{form}}", f"{when:%H%M%S}") for when in nearby for form in ("%Y%m%d", "%d%m%Y")}
     # Whitespace separates like `_`, which it becomes in the name, so a kept stem gives no format fix later.
     compact = _WHITESPACE.sub("_", stem)
-    shortened = _without_leading_days(compact, days, stamps)
+    shortened = _without_leading_days(compact, days, stamps, moment.day)
     return stem if shortened == compact else shortened
 
 
-def _without_leading_days(stem: str, days: set[str], stamps: set[tuple[str, str]]) -> str:
-    """The stem, whitespace already `_`, without the leading days in `days` and the full times in `stamps` after them."""
+def _without_leading_days(stem: str, days: set[str], stamps: set[tuple[str, str]], day_of_month: int) -> str:
+    """The stem, whitespace already `_`, without the leading days in `days` and the full times in `stamps` after them.
+
+    `day_of_month` is the day of the name date, which tells a counter after `-` from the last day of a range."""
     while (match := _LEADING_DAY.fullmatch(stem)) is not None:
         day, (separators, digits, rest) = match.group(1), match.group(2, 3, 4)
         # A neighbouring day counts only with its full time; the six-digit branch below checks what follows the time.
@@ -444,11 +463,19 @@ def _without_leading_days(stem: str, days: set[str], stamps: set[tuple[str, str]
             if rest and rest[0] not in _DATE_SEPARATORS:
                 return stem
             stem = rest.lstrip(_DATE_SEPARATORS)
+        elif separators == "-" and not rest and day in days and _is_day_counter(digits, day_of_month):
+            stem = digits
         elif "-" in separators and digits and digits not in days:
             return stem
         else:
             stem = digits + rest
     return stem
+
+
+def _is_day_counter(digits: str, day_of_month: int) -> bool:
+    """True when digits after a day and `-` are a counter: three digits, or a number no greater than the day, which
+    cannot end a range of days in its month."""
+    return _DAY_COUNTER.fullmatch(digits) is not None and (len(digits) == 3 or int(digits) <= day_of_month)
 
 
 def _saved_later(stem: str, moment: datetime) -> bool:
