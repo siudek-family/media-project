@@ -230,7 +230,7 @@ def get_rename_candidates() -> str:
     20061020_201154(0).jpg 20061020-201154.0.jpg) and
     20061020.2.jpg 20061020-201154.2.jpg; a day and time written yyyy-MM-dd HH.mm.ss count as yyyyMMdd_HHmmss:
     2006-10-20 20.11.54.jpg becomes 20061020-201154.jpg, and so do IMG_ or VID_yyyyMMdd_HHmmss, data-yyyy-M-d-H-mm-ss and
-    yyyy-MM-dd-HHmmss:
+    yyyy-MM-dd-HHmmss and yyyy-MM-dd HH-mm-ss:
     IMG_20061020_201154.jpg becomes 20061020-201154.jpg; yyyyMMdd_HHmmssfff_iOS is a UTC time converted to the configured time
     zone first, or else to any offset of whole quarter hours from UTC-12:00 to UTC+14:00 that matches; yyyyMMdd_HHmmssfff, as
     the Pixel camera names photos, is a UTC time converted to the configured zone only, and a mode after it such as .NIGHT
@@ -255,8 +255,9 @@ def get_rename_candidates() -> str:
     files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool (an Android video
     named yyyyMMdd_HHmmss, VID_yyyyMMdd_HHmmss or yyyyMMddHHmmss at the start of recording keeps that time when the QuickTime
     end time minus the length confirms it within 6 s, or the UTC start or end minus the length does at another whole quarter-hour offset
-    from UTC-12:00 to UTC+14:00 as on a trip, and an .m4a voice recording named yyyy-MM-dd-HHmmss keeps that time when the end
-    time minus the length confirms it within 6 s or the QuickTime time is up to a minute before it or 3 s after it);
+    from UTC-12:00 to UTC+14:00 as on a trip, and an .m4a voice recording named yyyy-MM-dd-HHmmss or yyyy-MM-dd HH-mm-ss
+    keeps that time when the end time minus the length confirms it within 6 s or the QuickTime time is up to a minute before
+    it or 3 s after it);
     list up to 100
     files whose date is not allowed in their folder; and list
     up to 100 already prefixed files that are not yet normalized (format_fixes, with format_fixes_total counting all of them).

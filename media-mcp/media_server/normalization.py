@@ -47,7 +47,7 @@ _TIME_TOLERANCE = tuple(range(-10, 4))
 # Leading dates and times in other forms, each with year, month, day, hour, minute, second and the rest of the stem: as
 # Dropbox Camera Upload (yyyy-MM-dd HH.mm.ss), Android cameras (IMG_ or VID_yyyyMMdd_HHmmss), phone recorders
 # (data-yyyy-M-d-H-mm-ss, fields without leading zeros), some photo exports (yyyyMMdd HH.mm.ss), voice recorder exports
-# (yyyy-MM-dd-HHmmss) and some phone video apps (yyyyMMddHHmmss, no digit after it) write them.
+# (yyyy-MM-dd-HHmmss or yyyy-MM-dd HH-mm-ss) and some phone video apps (yyyyMMddHHmmss, no digit after it) write them.
 _OTHER_DATE_FORMS = tuple(
     re.compile(pattern, re.DOTALL)
     for pattern in (
@@ -56,6 +56,7 @@ _OTHER_DATE_FORMS = tuple(
         r"data-([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})(?![0-9])(.*)",
         r"([0-9]{4})([0-9]{2})([0-9]{2})[\s_]+([0-9]{2})\.([0-9]{2})\.([0-9]{2})(?![0-9])(.*)",
         r"([0-9]{4})-([0-9]{2})-([0-9]{2})-([0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])(.*)",
+        r"([0-9]{4})-([0-9]{2})-([0-9]{2})\s+([0-9]{2})-([0-9]{2})-([0-9]{2})(?![0-9])(.*)",
         r"([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])(.*)",
     )
 )
@@ -106,8 +107,9 @@ _RECORDING_START = re.compile(r"(?:VID_)?([0-9]{8})_?([0-9]{6})(?![0-9])")
 _RECORDING_START_TOLERANCE = 6
 _DURATION_KEY = "QuickTime:Duration"
 _UTC = ZoneInfo("UTC")
-# A leading yyyy-MM-dd-HHmmss that the iPhone voice recorder export gives an .m4a recording at its local start.
-_RECORDER_START = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})(?![0-9])")
+# A leading yyyy-MM-dd-HHmmss, or yyyy-MM-dd HH-mm-ss with whitespace after the day, that voice recorder exports give an
+# .m4a recording at its local start.
+_RECORDER_START = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([0-9]{6})|\s+([0-9]{2})-([0-9]{2})-([0-9]{2}))(?![0-9])")
 _RECORDER_SUFFIX = ".m4a"
 # Seconds QuickTime CreateDate of such a recording may be before and after the start in its name when it is not the end:
 # the recorder writes a time up to about a minute before the start.
@@ -362,7 +364,7 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
 
     A leading `yyyy-MM-dd HH.mm.ss` (a run of whitespace or `_` between the day and the time), `IMG_yyyyMMdd_HHmmss`,
     `VID_yyyyMMdd_HHmmss`, `data-yyyy-M-d-H-mm-ss` (one or two digits in each field after the year),
-    `yyyy-MM-dd-HHmmss` or `yyyyMMddHHmmss` with no digit after it is judged as if written `yyyyMMdd_HHmmss`:
+    `yyyy-MM-dd-HHmmss`, `yyyy-MM-dd HH-mm-ss` or `yyyyMMddHHmmss` with no digit after it is judged as if written `yyyyMMdd_HHmmss`:
     `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`, and `IMG_20061020_201154` and `20061020201154` nothing. When nothing
     is left out, the stem is kept as it was written, not in the compact form, so `IMG_` stays with a day alone.
 
@@ -697,13 +699,14 @@ def _recording_start(name: str, end: datetime, utc: datetime, tags: Mapping[str,
 
     An Android video (`yyyyMMdd_HHmmss`, `VID_yyyyMMdd_HHmmss` or `yyyyMMddHHmmss`) is confirmed when `end` minus the length
     is within six seconds of it, or else when the same date in UTC, `utc`, confirms it in another time zone. A voice recording
-    `yyyy-MM-dd-HHmmss….m4a` is confirmed when `end` minus the length is within six seconds of it, or when `end` is from
-    a minute before the start to three seconds after it.
+    `yyyy-MM-dd-HHmmss….m4a` or `yyyy-MM-dd HH-mm-ss….m4a` is confirmed when `end` minus the length is within six seconds of
+    it, or when `end` is from a minute before the start to three seconds after it.
     """
     if (android := _RECORDING_START.match(name)) is not None:
         written, form = android.group(1) + android.group(2), "%Y%m%d%H%M%S"
     elif (recorder := _RECORDER_START.match(name)) is not None and name.casefold().endswith(_RECORDER_SUFFIX):
-        written, form = recorder.group(1), "%Y-%m-%d-%H%M%S"
+        day, compact, *split = recorder.groups()
+        written, form = day + " " + (compact or "".join(split)), "%Y-%m-%d %H%M%S"
     else:
         return None
     try:
@@ -732,8 +735,8 @@ def capture_date(
     QuickTime `Duration`, the time in the name is the capture time, reported as taken from both tags. When it is not, the
     name time is still the capture time when it is within six seconds of the UTC date minus `Duration`, or of the UTC date
     itself, at another offset of whole quarter hours from UTC-12:00 to UTC+14:00, reported with ` at UTC+hh:mm` after the
-    tags, as a phone names a video in the time zone it is in on a trip. The iPhone voice recorder
-    export names an `.m4a` recording `yyyy-MM-dd-HHmmss` at its local start and writes into QuickTime `CreateDate` either
+    tags, as a phone names a video in the time zone it is in on a trip. Voice recorder exports name an `.m4a`
+    recording `yyyy-MM-dd-HHmmss` or `yyyy-MM-dd HH-mm-ss` at its local start and write into QuickTime `CreateDate` either
     the end or a time up to a minute before the start: the time in the name is the capture time when the date minus
     `Duration` is within six seconds of it, or the date itself is from a minute before it to three seconds after it,
     reported as `file name near` the tag.

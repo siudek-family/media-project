@@ -1217,6 +1217,8 @@ PHONE_DATE_TIME_NAMES = [
     ("data-2011-11-27-22-39-37.3gp", datetime(2011, 11, 27, 22, 39, 37), "20111127-223937.3gp"),
     ("data-2011-11-6-7-5-8_x.3gp", datetime(2011, 11, 6, 7, 5, 8), "20111106-070508.x.3gp"),
     ("data-2011-11-6-17-50-48.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-48.3gp"),
+    ("2011-11-16 23-00-40 (phone) Ola.m4a", ANDROID_MOMENT, "20111116-230040.(phone)_Ola.m4a"),
+    ("2011-11-16 23-00-44 (phone) Ola.m4a", ANDROID_MOMENT, "20111116-230040.2011-11-16_23-00-44_(phone)_Ola.m4a"),
     ("data-2011-11-6-17-50-588.3gp", datetime(2011, 11, 6, 17, 50, 58), "20111106-175058.data-2011-11-6-17-50-588.3gp"),
     ("20111116230040.mp4", ANDROID_MOMENT, "20111116-230040.mp4"),
     ("20111116230037_x.mp4", ANDROID_MOMENT, "20111116-230040.x.mp4"),
@@ -1941,6 +1943,22 @@ RECORDER_NEAR = "file name near QuickTime:CreateDate"
         ("2018-09-09-194539.m4a", "2018:09:09 17:45:35", "9.98", datetime(2018, 9, 9, 19, 45, 39), RECORDER_NEAR),
         ("2018-09-15-113416.m4a", "2018:09:15 09:34:05", "297.0", datetime(2018, 9, 15, 11, 34, 16), RECORDER_NEAR),
         ("2018-09-18-092716.M4A", "2018:09:18 07:27:07", None, datetime(2018, 9, 18, 9, 27, 16), RECORDER_NEAR),
+        # A call recorder that writes the day, a space and HH-mm-ss (real files from 2025/11).
+        (
+            "2025-11-30 22-03-40 (phone) Jan Kowalski (123 456 789) ↙.m4a",
+            "2025:11:30 21:05:24",
+            "103.392",
+            datetime(2025, 11, 30, 22, 3, 40),
+            RECORDER_END,
+        ),
+        (
+            "2025-11-30 22-06-51 (phone) Jan Kowalski (123 456 789) ↙.m4a",
+            "2025:11:30 21:08:10",
+            "78.432",
+            datetime(2025, 11, 30, 22, 6, 51),
+            RECORDER_END,
+        ),
+        ("2025-11-30 22-06-51.m4a", "2025:11:30 21:06:30", "78.432", datetime(2025, 11, 30, 22, 6, 51), RECORDER_NEAR),
     ],
 )
 def test_voice_recording_takes_the_start_time_from_its_name(
@@ -1960,6 +1978,8 @@ def test_voice_recording_takes_the_start_time_from_its_name(
         ("2018-09-09-105216.mp4", "2018:09:09 08:51:40"),
         ("2018-09-31-105216.m4a", "2018:09:09 08:51:40"),
         ("rec 2018-09-09-105216.m4a", "2018:09:09 08:51:40"),
+        ("2018-09-09 10-52-16.mp4", "2018:09:09 08:51:40"),
+        ("2018-09-09 25-52-16.m4a", "2018:09:09 08:51:40"),
     ],
 )
 def test_voice_recording_keeps_its_quicktime_time_without_a_confirmed_start(name: str, created: str) -> None:
