@@ -82,6 +82,10 @@ _CAMERA_TIME_COPY = re.compile(r"[0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2}(?:\s+[0-9]+
 # A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1), or
 # whitespace and digits in parentheses, as Windows does (20160308_001 (2)).
 _COPY_MARKER = re.compile(r"(.*\S)\s+(?:[0-9]+|\([0-9]+\))", re.DOTALL)
+# A stem of only a day and full time with a copy marker after it: a number of one or two digits without a leading zero
+# after whitespace (20210818_145545 1), the same in parentheses, or after `_`, as Samsung phones name a second photo
+# taken in the same second (20211010_154130_1). A counter with a leading zero (20061020_201154 001) is not a marker.
+_FULL_TIME_COPY = re.compile(r"([0-9]{8}_[0-9]{6})(?:\s+(?:[1-9][0-9]?|\([1-9][0-9]?\))|_[1-9][0-9]?)")
 # Time zone offsets a leading UTC name time may also be judged in when the configured zone does not match: whole quarter
 # hours from UTC-12:00 to UTC+14:00.
 _ZONE_STEP = timedelta(minutes=15)
@@ -523,6 +527,9 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     stays, since a bare prefix would not be a prefixed name. A copy marker that ends the stem (whitespace and digits, or
     whitespace and digits in parentheses) is left out together with such a date, unless nothing else would remain:
     `20141026_006 1.jpg` and `20141026_006 (2).jpg` become `20141026-094654-1.006.jpg` next to `20141026-094654.006.jpg`.
+    A stem of only `yyyyMMdd_HHmmss` that repeats `moment`, followed by whitespace or `_` and a number of one or two
+    digits without a leading zero, or by such a number in parentheses, is left out whole: `20210818_145545 1.jpg` and
+    `20211010_154130_1.jpg` become `20210818-145550-1.jpg` and `20211010-154132-1.jpg` next to the originals.
     `taken` holds case-folded names of the other files in the folder. `zone` is the time zone of `moment`, for leading
     dates written in UTC. None when the stem is empty after normalization.
 
@@ -542,6 +549,9 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
         unmarked = without_matching_date(copy.group(1), moment, zone)
         if unmarked and unmarked != copy.group(1):
             remainder = unmarked
+    # A copy of a photo whose full time only repeats the capture time gets the capture time alone, with the next free -N.
+    if (marked := _FULL_TIME_COPY.fullmatch(stem)) is not None and not without_matching_date(marked.group(1), moment, zone):
+        remainder = ""
     rest = suffix.lower() if suffix and not remainder else f".{_WHITESPACE.sub('_', remainder or stem)}{suffix.lower()}"
     proposal, counter = f"{prefix}{rest}", 0
     while proposal.casefold() in taken:

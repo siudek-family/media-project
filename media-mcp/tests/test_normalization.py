@@ -1774,6 +1774,50 @@ def test_copy_next_to_a_renamed_original_may_take_the_suffix() -> None:
     assert rule is not None and rule.accepts("20141026-094654-1.006.jpg")
 
 
+# A copy marker after a day and full time that only repeat the capture time (2021/08, 2021/10, 2022/06)
+
+FULL_TIME_COPY_NAMES = [
+    ("20210818_145545 1.jpg", datetime(2021, 8, 18, 14, 55, 50), {"20210818-145550.jpg"}, "20210818-145550-1.jpg"),
+    ("20210818_145545 (2).jpg", datetime(2021, 8, 18, 14, 55, 50), {"20210818-145550.jpg"}, "20210818-145550-1.jpg"),
+    ("20211010_154130_1.jpg", datetime(2021, 10, 10, 15, 41, 32), {"20211010-154132.jpg"}, "20211010-154132-1.jpg"),
+    ("20220323_211959_12.jpg", datetime(2022, 3, 23, 21, 20, 1), {"20220323-212001.jpg"}, "20220323-212001-1.jpg"),
+    # The only version keeps the capture time alone.
+    ("20211023_140438_1.jpg", datetime(2021, 10, 23, 14, 4, 39), set(), "20211023-140439.jpg"),
+]
+# A time outside the window, a leading zero, a longer number, a lone day or more text keep the stem as before.
+NOT_FULL_TIME_COPY_NAMES = [
+    ("20200924_103156_01.jpg", datetime(2020, 9, 24, 10, 31, 56), "20200924-103156.01.jpg"),
+    ("20200101_120000_123.jpg", datetime(2020, 1, 1, 12, 0, 0), "20200101-120000.123.jpg"),
+    ("20061020_201154 001.jpg", datetime(2006, 10, 20, 20, 11, 54), "20061020-201154.001.jpg"),
+    ("20211205_154825 1.jpg", datetime(2021, 12, 5, 15, 48, 36), "20211205-154836.20211205_154825_1.jpg"),
+    ("20171218_152951 1.jpg", datetime(2017, 12, 18, 15, 29, 33), "20171218-152933.20171218_152951_1.jpg"),
+    ("20141026 1.jpg", COPY_MOMENT, "20141026-094654.1.jpg"),
+    ("20210818_145545_1_x.jpg", datetime(2021, 8, 18, 14, 55, 50), "20210818-145550.1_x.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "taken", "expected"), FULL_TIME_COPY_NAMES)
+def test_copy_marker_after_a_matching_full_time_is_left_out(name: str, moment: datetime, taken: set[str], expected: str) -> None:
+    assert normalized_name(name, moment, taken) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), NOT_FULL_TIME_COPY_NAMES)
+def test_other_stems_keep_the_copy_marker(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "taken", "expected"), FULL_TIME_COPY_NAMES)
+def test_name_without_a_full_time_copy_marker_is_stable(name: str, moment: datetime, taken: set[str], expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+def test_full_time_copy_and_original_are_proposed_with_a_suffix() -> None:
+    paths = ["2021/08/20210818_145545 1.jpg", "2021/08/20210818_145545.jpg"]
+    lists = build_lists(paths, _lookup(dict.fromkeys(paths, datetime(2021, 8, 18, 14, 55, 50))))
+    names = sorted(proposal.proposed_name for proposal in lists.rename_candidates)
+    assert names == ["20210818-145550-1.jpg", "20210818-145550.jpg"]
+
+
 # iPhone voice recorder exports: the name holds the local start, QuickTime CreateDate (UTC) the end or a time up to a
 # minute before the start (real files from 2018/09).
 RECORDER_END = "QuickTime:CreateDate - QuickTime:Duration"
