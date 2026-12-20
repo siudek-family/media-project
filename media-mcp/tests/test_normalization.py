@@ -1818,6 +1818,43 @@ def test_full_time_copy_and_original_are_proposed_with_a_suffix() -> None:
     assert names == ["20210818-145550-1.jpg", "20210818-145550.jpg"]
 
 
+# A day and full time saved again up to two minutes later, with a counter after it (Mi Note 10 Pro, 2020/09 to 2021/08)
+
+SAVE_TIME_COUNTER_NAMES = [
+    ("20200905_100800_01.jpg", datetime(2020, 9, 5, 10, 7, 34), set(), "20200905-100734.jpg"),
+    ("20200924_103156_01.jpg", datetime(2020, 9, 24, 10, 31, 52), set(), "20200924-103152.jpg"),
+    ("20210303_203519_01.jpg", datetime(2021, 3, 3, 20, 34, 16), set(), "20210303-203416.jpg"),
+    ("20210821_161640_02.jpg", datetime(2021, 8, 21, 16, 16, 14), set(), "20210821-161614.jpg"),
+    # Next to the original it takes the next free suffix.
+    ("20210714_142154_01.jpg", datetime(2021, 7, 14, 14, 21, 50), {"20210714-142150.jpg"}, "20210714-142150-1.jpg"),
+]
+# A time that still repeats the capture time, is more than two minutes later or earlier, a counter of 10 or more, three
+# digits or more text keep the stem as before.
+NOT_SAVE_TIME_COUNTER_NAMES = [
+    ("20200924_103156_01.jpg", datetime(2020, 9, 24, 10, 31, 54), "20200924-103154.01.jpg"),
+    ("20200905_101000_01.jpg", datetime(2020, 9, 5, 10, 7, 34), "20200905-100734.20200905_101000_01.jpg"),
+    ("20200905_100700_01.jpg", datetime(2020, 9, 5, 10, 7, 34), "20200905-100734.20200905_100700_01.jpg"),
+    ("20200905_100800_10.jpg", datetime(2020, 9, 5, 10, 7, 34), "20200905-100734.20200905_100800_10.jpg"),
+    ("20200905_100800_001.jpg", datetime(2020, 9, 5, 10, 7, 34), "20200905-100734.20200905_100800_001.jpg"),
+    ("20200905_100800_01_x.jpg", datetime(2020, 9, 5, 10, 7, 34), "20200905-100734.20200905_100800_01_x.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "taken", "expected"), SAVE_TIME_COUNTER_NAMES)
+def test_save_time_with_a_counter_is_left_out(name: str, moment: datetime, taken: set[str], expected: str) -> None:
+    assert normalized_name(name, moment, taken) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), NOT_SAVE_TIME_COUNTER_NAMES)
+def test_other_stems_keep_the_save_time_and_counter(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "taken", "expected"), SAVE_TIME_COUNTER_NAMES)
+def test_name_without_a_save_time_counter_is_stable(name: str, moment: datetime, taken: set[str], expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
 # iPhone voice recorder exports: the name holds the local start, QuickTime CreateDate (UTC) the end or a time up to a
 # minute before the start (real files from 2018/09).
 RECORDER_END = "QuickTime:CreateDate - QuickTime:Duration"

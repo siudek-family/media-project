@@ -4,3 +4,4 @@ __pycache__
 *.py[cod]
 mcp1/
 .media-index/
+rename-log/
