@@ -241,8 +241,11 @@ def get_rename_candidates() -> str:
     and a bare yyyyMMdd_HH_mm_ss in that window is left out;
     yyyyMMdd HH.mm.ss counts as yyyyMMdd_HHmmss; a stem of only yyyyMMdd_HHmmss more than 3 s later, as a phone gallery
     saves a photo again, is left out too, with the next free -N next to the original, and so is one with _01 to _09 after it
-    up to 2 min later: 20200905_100800_01.jpg captured at 10:07:34 becomes 20200905-100734.jpg; a copy marker such as " 1" or " (2)" at
-    the end is left out with such a date: 20141026_006 1.jpg becomes 20141026-094654-1.006.jpg, and a matching
+    up to 2 min later: 20200905_100800_01.jpg captured at 10:07:34 becomes 20200905-100734.jpg;
+    Screenshot_yyyyMMdd-HHmmss_app (or _ before the time, with or without the app) up to 15 s before the capture time keeps
+    only Screenshot and the app: Screenshot_20221019-090628_Maps.jpg becomes 20221019-090639.Screenshot_Maps.jpg;
+    a copy marker such as " 1" or " (2)" at the end is left out with such a date: 20141026_006 1.jpg becomes
+    20141026-094654-1.006.jpg, and a matching
     yyyyMMdd_HHmmss with " 1", " (2)" or "_1" after it (no leading zero) is left out whole: 20061020_201154_1.jpg becomes
     20061020-201154-1.jpg next to the original; nnn_d-d.M.yyyy_title keeps only the counter
     nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a day, a hyphen

@@ -115,6 +115,11 @@ _SAVE_TIME = re.compile(r"[0-9]{8}_[0-9]{6}")
 # again (20200905_100800_01), and the most seconds such a time is later than the capture time.
 _SAVE_TIME_COUNTER = re.compile(r"([0-9]{8}_[0-9]{6})_0[1-9]")
 _SAVE_TIME_COUNTER_LATEST = 120
+# A screenshot named by the day and full time it was taken, `-` or `_` between, and optionally `_` and the app, as Android
+# phones name them (Screenshot_20221017-213359_Maps, Screenshot_20230526_103437). The EXIF time is written when the image
+# is saved, up to fifteen seconds after the time in the name.
+_SCREENSHOT = re.compile(r"Screenshot_([0-9]{8})[-_]([0-9]{6})((?:_.*)?)", re.DOTALL)
+_SCREENSHOT_WINDOW = range(-15, 4)
 
 _DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
 # A burst marker with the day, time and milliseconds of the burst after it, as Google Camera names burst and portrait
@@ -535,6 +540,20 @@ def _saved_later_with_counter(stem: str, moment: datetime) -> bool:
     return _TIME_TOLERANCE[-1] < (written - moment.replace(tzinfo=None)).total_seconds() <= _SAVE_TIME_COUNTER_LATEST
 
 
+def _without_screenshot_time(stem: str, moment: datetime) -> str | None:
+    """`Screenshot` and the rest of the stem when it is a screenshot name whose time is from fifteen seconds before
+    `moment` to three seconds after it; None otherwise."""
+    if (match := _SCREENSHOT.fullmatch(stem)) is None:
+        return None
+    try:
+        written = datetime.strptime(f"{match.group(1)}_{match.group(2)}", "%Y%m%d_%H%M%S")
+    except ValueError:
+        return None
+    if (written - moment.replace(tzinfo=None)).total_seconds() not in _SCREENSHOT_WINDOW:
+        return None
+    return f"Screenshot{match.group(3)}"
+
+
 def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo = DEFAULT_ZONE) -> str | None:
     """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
 
@@ -554,6 +573,10 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     next to the original `20171025-181710.jpg`, and `20171218-152933.jpeg` when it is the only version. So is such a stem
     followed by `_` and a counter from `01` to `09` when it is at most two minutes later: `20200905_100800_01.jpg`
     captured at 10:07:34 becomes `20200905-100734.jpg`.
+
+    A screenshot name `Screenshot_yyyyMMdd-HHmmss_app` (or with `_` before the time, and with or without the app) keeps
+    only `Screenshot` and the app when its time is up to fifteen seconds before `moment` or three seconds after it:
+    `Screenshot_20221019-090628_Maps.jpg` captured at 09:06:39 becomes `20221019-090639.Screenshot_Maps.jpg`.
     """
     suffix = PurePosixPath(name).suffix
     stem = _repaired_stem(name[: len(name) - len(suffix)])
@@ -563,6 +586,8 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     # Before whitespace becomes `_`, since the space before a copy marker sets it apart from the rest of the name.
     saved_later = _saved_later(stem, moment) or _saved_later_with_counter(stem, moment)
     remainder = "" if saved_later else without_matching_date(stem, moment, zone)
+    if (screenshot := _without_screenshot_time(stem, moment)) is not None:
+        remainder = screenshot
     if (copy := _COPY_MARKER.fullmatch(stem)) is not None:
         # A copy of a file whose leading date is left out gets the original's name, and with it the next free -N suffix.
         unmarked = without_matching_date(copy.group(1), moment, zone)
