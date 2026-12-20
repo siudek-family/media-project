@@ -111,6 +111,10 @@ _RECORDER_SUFFIX = ".m4a"
 _RECORDER_NEAR_START = (-60, 3)
 # A stem of only yyyyMMdd_HHmmss, as phone galleries name a photo they save again after the capture.
 _SAVE_TIME = re.compile(r"[0-9]{8}_[0-9]{6}")
+# The same followed by `_` and a two-digit counter with a leading zero, as the Mi Note 10 Pro gallery names a photo it saves
+# again (20200905_100800_01), and the most seconds such a time is later than the capture time.
+_SAVE_TIME_COUNTER = re.compile(r"([0-9]{8}_[0-9]{6})_0[1-9]")
+_SAVE_TIME_COUNTER_LATEST = 120
 
 _DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
 # A burst marker with the day, time and milliseconds of the burst after it, as Google Camera names burst and portrait
@@ -519,6 +523,18 @@ def _saved_later(stem: str, moment: datetime) -> bool:
     return (written - moment.replace(tzinfo=None)).total_seconds() > _TIME_TOLERANCE[-1]
 
 
+def _saved_later_with_counter(stem: str, moment: datetime) -> bool:
+    """True when the stem is only a day and full time followed by `_` and a counter from 01 to 09, later than the latest
+    that still repeats `moment` by at most two minutes."""
+    if (match := _SAVE_TIME_COUNTER.fullmatch(stem)) is None:
+        return False
+    try:
+        written = datetime.strptime(match.group(1), "%Y%m%d_%H%M%S")
+    except ValueError:
+        return False
+    return _TIME_TOLERANCE[-1] < (written - moment.replace(tzinfo=None)).total_seconds() <= _SAVE_TIME_COUNTER_LATEST
+
+
 def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo = DEFAULT_ZONE) -> str | None:
     """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
 
@@ -535,7 +551,9 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
 
     A stem of only `yyyyMMdd_HHmmss` later than the time that still repeats `moment` is the time a phone gallery saved
     the photo again: it is left out too, so `20171025_181755.jpg` captured at 18:17:10 becomes `20171025-181710-1.jpg`
-    next to the original `20171025-181710.jpg`, and `20171218-152933.jpeg` when it is the only version.
+    next to the original `20171025-181710.jpg`, and `20171218-152933.jpeg` when it is the only version. So is such a stem
+    followed by `_` and a counter from `01` to `09` when it is at most two minutes later: `20200905_100800_01.jpg`
+    captured at 10:07:34 becomes `20200905-100734.jpg`.
     """
     suffix = PurePosixPath(name).suffix
     stem = _repaired_stem(name[: len(name) - len(suffix)])
@@ -543,7 +561,8 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
         return None
     prefix = f"{moment:%Y%m%d-%H%M%S}"
     # Before whitespace becomes `_`, since the space before a copy marker sets it apart from the rest of the name.
-    remainder = "" if _saved_later(stem, moment) else without_matching_date(stem, moment, zone)
+    saved_later = _saved_later(stem, moment) or _saved_later_with_counter(stem, moment)
+    remainder = "" if saved_later else without_matching_date(stem, moment, zone)
     if (copy := _COPY_MARKER.fullmatch(stem)) is not None:
         # A copy of a file whose leading date is left out gets the original's name, and with it the next free -N suffix.
         unmarked = without_matching_date(copy.group(1), moment, zone)
