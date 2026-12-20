@@ -246,7 +246,7 @@ def get_rename_candidates() -> str:
     only Screenshot and the app: Screenshot_20221019-090628_Maps.jpg becomes 20221019-090639.Screenshot_Maps.jpg;
     a copy marker such as " 1" or " (2)" at the end is left out with such a date: 20141026_006 1.jpg becomes
     20141026-094654-1.006.jpg, and a matching
-    yyyyMMdd_HHmmss with " 1", " (2)" or "_1" after it (no leading zero) is left out whole: 20061020_201154_1.jpg becomes
+    yyyyMMdd_HHmmss with " 1", " (2)", "_1" or "~2" after it (no leading zero) is left out whole: 20061020_201154_1.jpg becomes
     20061020-201154-1.jpg next to the original; nnn_d-d.M.yyyy_title keeps only the counter
     nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a day, a hyphen
     and a counter that ends the stem, three digits or a number no greater than the day, keep only the counter:
