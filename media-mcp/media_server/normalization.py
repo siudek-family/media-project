@@ -46,8 +46,8 @@ _DOT_COUNTER = re.compile(r"\.([0-9]+)")
 _TIME_TOLERANCE = tuple(range(-10, 4))
 # Leading dates and times in other forms, each with year, month, day, hour, minute, second and the rest of the stem: as
 # Dropbox Camera Upload (yyyy-MM-dd HH.mm.ss), Android cameras (IMG_ or VID_yyyyMMdd_HHmmss), phone recorders
-# (data-yyyy-M-d-H-mm-ss, fields without leading zeros), some photo exports (yyyyMMdd HH.mm.ss) and voice recorder exports
-# (yyyy-MM-dd-HHmmss) write them.
+# (data-yyyy-M-d-H-mm-ss, fields without leading zeros), some photo exports (yyyyMMdd HH.mm.ss), voice recorder exports
+# (yyyy-MM-dd-HHmmss) and some phone video apps (yyyyMMddHHmmss, no digit after it) write them.
 _OTHER_DATE_FORMS = tuple(
     re.compile(pattern, re.DOTALL)
     for pattern in (
@@ -56,6 +56,7 @@ _OTHER_DATE_FORMS = tuple(
         r"data-([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})-([0-9]{1,2})(?![0-9])(.*)",
         r"([0-9]{4})([0-9]{2})([0-9]{2})[\s_]+([0-9]{2})\.([0-9]{2})\.([0-9]{2})(?![0-9])(.*)",
         r"([0-9]{4})-([0-9]{2})-([0-9]{2})-([0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])(.*)",
+        r"([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})(?![0-9])(.*)",
     )
 )
 # A leading UTC date and time with milliseconds as OneDrive names iPhone camera uploads (yyyyMMdd_HHmmssfff_iOS), and the
@@ -98,10 +99,11 @@ _UTC_DATE_FORM = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2}
 _PIXEL_UTC_FORM = re.compile(r"([0-9]{8}_[0-9]{6})[0-9]{3}(?![0-9])(.*)", re.DOTALL)
 # A counter, a day or a range of days in one month written d[-d].M.yyyy, and a title, as album exports name photos
 # (001_15-17.08.2014_Kazimierz).
-# A leading yyyyMMdd_HHmmss, also after VID_, that Android phones give a video at the start of recording.
-_RECORDING_START = re.compile(r"(?:VID_)?([0-9]{8}_[0-9]{6})(?![0-9])")
-# How far the start in the name may be from the QuickTime end time minus the video length, in seconds.
-_RECORDING_START_TOLERANCE = 3
+# A leading yyyyMMdd_HHmmss, also after VID_ or without the `_`, that Android phones give a video at the start of recording.
+_RECORDING_START = re.compile(r"(?:VID_)?([0-9]{8})_?([0-9]{6})(?![0-9])")
+# How far the start in the name may be from the QuickTime end time minus the video length, in seconds: phones of 2022
+# and 2023 name a video up to five seconds before the start that the end and the length give.
+_RECORDING_START_TOLERANCE = 6
 _DURATION_KEY = "QuickTime:Duration"
 _UTC = ZoneInfo("UTC")
 # A leading yyyy-MM-dd-HHmmss that the iPhone voice recorder export gives an .m4a recording at its local start.
@@ -359,10 +361,10 @@ def without_matching_date(stem: str, moment: datetime, zone: ZoneInfo = DEFAULT_
     is a counter too: `20061020.2` becomes `2`.
 
     A leading `yyyy-MM-dd HH.mm.ss` (a run of whitespace or `_` between the day and the time), `IMG_yyyyMMdd_HHmmss`,
-    `VID_yyyyMMdd_HHmmss`, `data-yyyy-M-d-H-mm-ss` (one or two digits in each field after the year) or
-    `yyyy-MM-dd-HHmmss` is judged as if written `yyyyMMdd_HHmmss`: `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`,
-    and `IMG_20061020_201154` nothing. When nothing is left out, the stem is kept as it was written, not in the compact
-    form, so `IMG_` stays with a day alone.
+    `VID_yyyyMMdd_HHmmss`, `data-yyyy-M-d-H-mm-ss` (one or two digits in each field after the year),
+    `yyyy-MM-dd-HHmmss` or `yyyyMMddHHmmss` with no digit after it is judged as if written `yyyyMMdd_HHmmss`:
+    `2006-10-20 20.11.54_DSCN1111` becomes `DSCN1111`, and `IMG_20061020_201154` and `20061020201154` nothing. When nothing
+    is left out, the stem is kept as it was written, not in the compact form, so `IMG_` stays with a day alone.
 
     A leading `yyyyMMdd_HHmmssfff_iOS` is a UTC time: it is converted to `zone` and then judged the same way, so
     `20130121_150239000_iOS` becomes nothing at 2013-01-21 16:02:39 in Europe/Warsaw. When it does not match there, it is
@@ -673,7 +675,7 @@ def _start_in_other_zone(start: datetime, utc: datetime, length: float | None, z
     """The start time in an Android video name when it is the UTC date `utc` of `key` in another time zone, else None.
 
     The QuickTime date minus the length, then the date itself, is taken as the start of recording: the name confirms it
-    when it is within three seconds of that start at an offset of whole quarter hours from UTC-12:00 to UTC+14:00 other
+    when it is within six seconds of that start at an offset of whole quarter hours from UTC-12:00 to UTC+14:00 other
     than the offset of `zone`, as a phone names the video in the zone it is in on a trip.
     """
     configured = utc.replace(tzinfo=timezone.utc).astimezone(zone).utcoffset()
@@ -693,13 +695,13 @@ def _start_in_other_zone(start: datetime, utc: datetime, length: float | None, z
 def _recording_start(name: str, end: datetime, utc: datetime, tags: Mapping[str, object], key: str, zone: ZoneInfo) -> CaptureDate | None:
     """The start time written in the name when the QuickTime date `end` read from `key` confirms it, else None.
 
-    An Android video (`yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss`) is confirmed when `end` minus the length is within three
-    seconds of it, or else when the same date in UTC, `utc`, confirms it in another time zone. A voice recording
-    `yyyy-MM-dd-HHmmss….m4a` is confirmed when `end` minus the length is within three seconds of it, or when `end` is from
+    An Android video (`yyyyMMdd_HHmmss`, `VID_yyyyMMdd_HHmmss` or `yyyyMMddHHmmss`) is confirmed when `end` minus the length
+    is within six seconds of it, or else when the same date in UTC, `utc`, confirms it in another time zone. A voice recording
+    `yyyy-MM-dd-HHmmss….m4a` is confirmed when `end` minus the length is within six seconds of it, or when `end` is from
     a minute before the start to three seconds after it.
     """
     if (android := _RECORDING_START.match(name)) is not None:
-        written, form = android.group(1), "%Y%m%d_%H%M%S"
+        written, form = android.group(1) + android.group(2), "%Y%m%d%H%M%S"
     elif (recorder := _RECORDER_START.match(name)) is not None and name.casefold().endswith(_RECORDER_SUFFIX):
         written, form = recorder.group(1), "%Y-%m-%d-%H%M%S"
     else:
@@ -726,14 +728,14 @@ def capture_date(
 
     QuickTime dates of a listed camera are local wall-clock time and are used as written instead of converted from UTC.
     A QuickTime date converted from UTC is the end of recording on Android phones: when `name` starts with
-    `yyyyMMdd_HHmmss` or `VID_yyyyMMdd_HHmmss` and that time is within three seconds of the date minus QuickTime
-    `Duration`, the time in the name is the capture time, reported as taken from both tags. When it is not, the name time
-    is still the capture time when it is within three seconds of the UTC date minus `Duration`, or of the UTC date
+    `yyyyMMdd_HHmmss`, `VID_yyyyMMdd_HHmmss` or `yyyyMMddHHmmss` and that time is within six seconds of the date minus
+    QuickTime `Duration`, the time in the name is the capture time, reported as taken from both tags. When it is not, the
+    name time is still the capture time when it is within six seconds of the UTC date minus `Duration`, or of the UTC date
     itself, at another offset of whole quarter hours from UTC-12:00 to UTC+14:00, reported with ` at UTC+hh:mm` after the
     tags, as a phone names a video in the time zone it is in on a trip. The iPhone voice recorder
     export names an `.m4a` recording `yyyy-MM-dd-HHmmss` at its local start and writes into QuickTime `CreateDate` either
     the end or a time up to a minute before the start: the time in the name is the capture time when the date minus
-    `Duration` is within three seconds of it, or the date itself is from a minute before it to three seconds after it,
+    `Duration` is within six seconds of it, or the date itself is from a minute before it to three seconds after it,
     reported as `file name near` the tag.
 
     An XMP `DateCreated` of exactly 12:00:00 is a day written without its time, as when a wrong video date is corrected
