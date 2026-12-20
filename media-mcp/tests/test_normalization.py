@@ -339,6 +339,15 @@ def test_configured_zone_is_used_for_conversion() -> None:
         ("VID_20170423_092541.mp4", "2017:04:23 07:25:54", "12.672", datetime(2017, 4, 23, 9, 25, 41)),
         ("20181116_205241.mp4", "2018:11:16 19:53:33", "49.898", datetime(2018, 11, 16, 20, 52, 41)),
         ("20170423_091504 (2).mp4", "2017:04:23 07:15:10", "5.013", datetime(2017, 4, 23, 9, 15, 4)),
+        # Phones of 2022 and 2023 name a video up to five seconds before the computed start (real files).
+        ("20231007_134558.mp4", "2023:10:07 11:48:55", "173.8", datetime(2023, 10, 7, 13, 45, 58)),
+        ("20230522_115722.mp4", "2023:05:22 10:00:08", "160.7", datetime(2023, 5, 22, 11, 57, 22)),
+        ("20221224_195223.mp4", "2022:12:24 18:53:17", "50.5", datetime(2022, 12, 24, 19, 52, 23)),
+        # Six seconds is the edge.
+        ("20170423_091458.mp4", "2017:04:23 07:15:09", "5.0", datetime(2017, 4, 23, 9, 14, 58)),
+        # The date and time without `_`, as another phone video app names it (real file from 2023/07).
+        ("20230719225127.mp4", "2023:07:19 20:51:42", "13.0", datetime(2023, 7, 19, 22, 51, 27)),
+        ("VID_20230719225127.mp4", "2023:07:19 20:51:42", "13.0", datetime(2023, 7, 19, 22, 51, 27)),
     ],
 )
 def test_android_video_takes_the_start_time_from_its_name(name: str, created: str, duration: str, start: datetime) -> None:
@@ -352,8 +361,13 @@ def test_android_video_takes_the_start_time_from_its_name(name: str, created: st
         # A Lumia writes the start: the date minus the length is half a minute before the name.
         ("20170112_17_33_39_Pro.mp4", {"QuickTime:CreateDate": "2017:01:12 16:33:40", "QuickTime:Duration": "36.4240625"}),
         ("20170112_173339.mp4", {"QuickTime:CreateDate": "2017:01:12 16:33:40", "QuickTime:Duration": "36.4240625"}),
-        # Four seconds apart is too far.
-        ("20170423_091500.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+        # Seven seconds apart is too far, before or after.
+        ("20170423_091458.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+        ("20170423_091512.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "5.013"}),
+        # A real file of 2023/01 is half a minute off: the time in its name is not the start.
+        ("20230128_174633.mp4", {"QuickTime:CreateDate": "2023:01:28 16:47:10", "QuickTime:Duration": "6.93"}),
+        # Digits right after the compact date and time are no time.
+        ("202307192251271.mp4", {"QuickTime:CreateDate": "2023:07:19 20:51:42", "QuickTime:Duration": "13.0"}),
         ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10"}),
         ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "unknown"}),
         ("20170423_091504.mp4", {"QuickTime:CreateDate": "2017:04:23 07:15:10", "QuickTime:Duration": "0"}),
@@ -461,9 +475,9 @@ def test_android_video_start_is_judged_at_any_quarter_hour_offset(
 @pytest.mark.parametrize(
     ("name", "tags"),
     [
-        # Four seconds from the start at UTC+03:00 is too far, both from the date and from the date minus the length.
-        ("20190804_111512.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:16", "QuickTime:Duration": "8.759"}),
-        ("20190804_111512.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:08"}),
+        # Seven seconds from the start at UTC+03:00 is too far, both from the date and from the date minus the length.
+        ("20190804_111512.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:28", "QuickTime:Duration": "8.759"}),
+        ("20190804_111512.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:05"}),
         # More than fourteen hours ahead of UTC is no time zone.
         ("20190805_001512.mp4", {"QuickTime:CreateDate": "2019:08:04 08:15:12"}),
         # A name that only matches at a minute that is not a quarter hour.
@@ -492,6 +506,7 @@ def test_android_video_gets_the_start_time_name_without_a_repeated_date() -> Non
     assert date is not None
     assert normalized_name("VID_20170423_092541.mp4", date.time, set()) == "20170423-092541.mp4"
     assert normalized_name("20170423_092541.mp4", date.time, set()) == "20170423-092541.mp4"
+    assert normalized_name("20170423092541.mp4", date.time, set()) == "20170423-092541.mp4"
 
 
 # The make and model a real Coolpix S3 video reports: `exiftool -a -G1 -Make -Model DSCN1853.MOV`.
@@ -1203,6 +1218,10 @@ PHONE_DATE_TIME_NAMES = [
     ("data-2011-11-6-7-5-8_x.3gp", datetime(2011, 11, 6, 7, 5, 8), "20111106-070508.x.3gp"),
     ("data-2011-11-6-17-50-48.3gp", datetime(2011, 11, 6, 17, 50, 59), "20111106-175059.data-2011-11-6-17-50-48.3gp"),
     ("data-2011-11-6-17-50-588.3gp", datetime(2011, 11, 6, 17, 50, 58), "20111106-175058.data-2011-11-6-17-50-588.3gp"),
+    ("20111116230040.mp4", ANDROID_MOMENT, "20111116-230040.mp4"),
+    ("20111116230037_x.mp4", ANDROID_MOMENT, "20111116-230040.x.mp4"),
+    ("20111116230044.mp4", ANDROID_MOMENT, "20111116-230040.20111116230044.mp4"),
+    ("201111162300401.mp4", ANDROID_MOMENT, "20111116-230040.201111162300401.mp4"),
 ]
 
 DOT_COUNTER_NAMES = [

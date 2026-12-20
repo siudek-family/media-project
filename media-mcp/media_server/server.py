@@ -253,10 +253,10 @@ def get_rename_candidates() -> str:
     20061020-001.jpg becomes 20061020-201154.001.jpg; BURSTyyyyMMddHHmmssfff keeps only BURST when it matches; a full time up to
     3 s later or 10 s earlier still counts as the same) for up to 100
     files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool (an Android video
-    named yyyyMMdd_HHmmss or VID_yyyyMMdd_HHmmss at the start of recording keeps that time when the QuickTime end time minus
-    the length confirms it within 3 s, or the UTC start or end minus the length does at another whole quarter-hour offset
+    named yyyyMMdd_HHmmss, VID_yyyyMMdd_HHmmss or yyyyMMddHHmmss at the start of recording keeps that time when the QuickTime
+    end time minus the length confirms it within 6 s, or the UTC start or end minus the length does at another whole quarter-hour offset
     from UTC-12:00 to UTC+14:00 as on a trip, and an .m4a voice recording named yyyy-MM-dd-HHmmss keeps that time when the end
-    time minus the length confirms it within 3 s or the QuickTime time is up to a minute before it or 3 s after it);
+    time minus the length confirms it within 6 s or the QuickTime time is up to a minute before it or 3 s after it);
     list up to 100
     files whose date is not allowed in their folder; and list
     up to 100 already prefixed files that are not yet normalized (format_fixes, with format_fixes_total counting all of them).
