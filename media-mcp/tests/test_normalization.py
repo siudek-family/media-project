@@ -1855,6 +1855,50 @@ def test_name_without_a_save_time_counter_is_stable(name: str, moment: datetime,
     assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
 
 
+# Android screenshots named by the time they were taken, saved with an EXIF time up to fifteen seconds later (2022/10 to
+# 2024/11)
+
+SCREENSHOT_NAMES = [
+    ("Screenshot_20221017-213359_Maps.jpg", datetime(2022, 10, 17, 21, 33, 59), "20221017-213359.Screenshot_Maps.jpg"),
+    ("Screenshot_20221019-090628_Maps.jpg", datetime(2022, 10, 19, 9, 6, 39), "20221019-090639.Screenshot_Maps.jpg"),
+    ("Screenshot_20241018_081733_Zepp Life.jpg", datetime(2024, 10, 18, 8, 17, 34), "20241018-081734.Screenshot_Zepp_Life.jpg"),
+    ("Screenshot_20230526_103437.jpg", datetime(2023, 5, 26, 10, 34, 37), "20230526-103437.Screenshot.jpg"),
+    ("Screenshot_20221019-000758_Maps.jpg", datetime(2022, 10, 19, 0, 8, 13), "20221019-000813.Screenshot_Maps.jpg"),
+    ("Screenshot_20221019-000758_Maps.jpg", datetime(2022, 10, 19, 0, 7, 55), "20221019-000755.Screenshot_Maps.jpg"),
+]
+# A time outside the window, a different day, digits right after the time or another word keep the stem as before.
+NOT_SCREENSHOT_NAMES = [
+    ("Screenshot_20221019-000758_Maps.jpg", datetime(2022, 10, 19, 0, 8, 14), "20221019-000814.Screenshot_20221019-000758_Maps.jpg"),
+    ("Screenshot_20221019-000758_Maps.jpg", datetime(2022, 10, 19, 0, 7, 54), "20221019-000754.Screenshot_20221019-000758_Maps.jpg"),
+    ("Screenshot_20221018-000758_Maps.jpg", datetime(2022, 10, 19, 0, 7, 58), "20221019-000758.Screenshot_20221018-000758_Maps.jpg"),
+    ("Screenshot_20221019-0007581_Maps.jpg", datetime(2022, 10, 19, 0, 7, 58), "20221019-000758.Screenshot_20221019-0007581_Maps.jpg"),
+    ("Screenshot_20221019-000758Maps.jpg", datetime(2022, 10, 19, 0, 7, 58), "20221019-000758.Screenshot_20221019-000758Maps.jpg"),
+    ("Screen_20221019-000758_Maps.jpg", datetime(2022, 10, 19, 0, 7, 58), "20221019-000758.Screen_20221019-000758_Maps.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), SCREENSHOT_NAMES)
+def test_screenshot_time_is_left_out(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), NOT_SCREENSHOT_NAMES)
+def test_other_screenshot_names_keep_the_time(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), SCREENSHOT_NAMES)
+def test_name_without_a_screenshot_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
+def test_screenshot_next_to_another_at_the_same_time_takes_a_suffix() -> None:
+    taken = {"20221017-213359.screenshot_maps.jpg"}
+    assert normalized_name("Screenshot_20221017-213359_Maps.jpg", datetime(2022, 10, 17, 21, 33, 59), taken) == (
+        "20221017-213359-1.Screenshot_Maps.jpg"
+    )
+
+
 # iPhone voice recorder exports: the name holds the local start, QuickTime CreateDate (UTC) the end or a time up to a
 # minute before the start (real files from 2018/09).
 RECORDER_END = "QuickTime:CreateDate - QuickTime:Duration"
