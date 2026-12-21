@@ -1,6 +1,6 @@
 ---
-description: "Use when creating or editing Python files in this repository. Defines the 140-character line-length limit and wrapping policy."
-applyTo: "**/*.py"
+paths:
+  - "**/*.py"
 ---
 
 # Python formatting

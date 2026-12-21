@@ -1,6 +1,6 @@
 ---
-description: "Use when creating or editing Python files in this repository. Requires making illegal states unrepresentable with unions of frozen dataclasses handled by exhaustive match statements."
-applyTo: "**/*.py"
+paths:
+  - "**/*.py"
 ---
 
 # Python typing: make illegal states unrepresentable

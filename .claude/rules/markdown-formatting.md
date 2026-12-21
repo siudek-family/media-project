@@ -1,6 +1,6 @@
 ---
-description: "Use when creating or editing Markdown files in this repository. Forbids hard-wrapping prose; renderers wrap long lines themselves."
-applyTo: "**/*.md"
+paths:
+  - "**/*.md"
 ---
 
 # Markdown formatting
