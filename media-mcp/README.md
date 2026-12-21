@@ -242,6 +242,7 @@ A date at the start of the stem that only repeats the name date is left out, tog
 | An Android screenshot taken up to fifteen seconds before the capture time, with and without the app | `Screenshot_20061020-201150_Maps.jpg`, `Screenshot_20061020_201154.jpg` | `20061020-201154.Screenshot_Maps.jpg`, `20061020-201154.Screenshot.jpg` |
 | A copy marker after a date that is left out, next to the original | `20061020_001 1.jpg`, `20061020_001 (2).jpg` | `20061020-201154-1.001.jpg` |
 | A copy marker after a matching full time, next to the original | `20061020_201154 1.jpg`, `20061020_201154_1.jpg`, `20061020_201154~2.jpg`, `IMG_20061020_201154_1.jpg` | `20061020-201154-1.jpg` |
+| A copy marker after a full time, with the copy listed before the original in path order (`20240728_114232 1.heic`, `20240728_114232.heic`) | the original and its copy | the original takes `20240728-114232.heic`, the copy `20240728-114232-1.heic`, whatever the order |
 | A counter, a range of days that holds the capture day and a title, `nnn_d-d.M.yyyy_title` | `001_19-21.10.2006_Kazimierz.jpg`, `001_20.10.2006.jpg` | `20061020-201154.001.jpg` |
 | A day and time written as `yyyy-MM-dd HH.mm.ss` more than three seconds later or ten seconds earlier than the capture time | `2006-10-20 20.11.58.jpg` | `20061020-201154.2006-10-20_20.11.58.jpg` |
 | The same day and a shorter number, which may be a counter | `20061020_2011.jpg`, `20061020_0012.jpg` | `20061020-201154.2011.jpg`, `20061020-201154.0012.jpg` |
