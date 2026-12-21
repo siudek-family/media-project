@@ -611,6 +611,14 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     return proposal
 
 
+def _is_marked_copy(item: Candidate | Misplaced) -> bool:
+    """Whether the file name ends its stem with a copy marker (`20141026_006 1`, `(2)`, `_1` or `~2` after a full time)."""
+    if isinstance(item, Misplaced):
+        return False
+    stem = PurePosixPath(item.name).stem
+    return _COPY_MARKER.fullmatch(stem) is not None or _FULL_TIME_COPY.fullmatch(stem) is not None
+
+
 def month_folder(moment: datetime) -> str:
     return f"{moment.year:04d}/{moment.month:02d}"
 
@@ -881,7 +889,8 @@ def build_lists(
     def settle(batch: list[Candidate | Misplaced]) -> None:
         to_look_up = [item for item in batch if isinstance(item, Candidate)]
         dates = lookup(to_look_up) if to_look_up else {}
-        for item in batch:
+        # A marked copy is named after the files without a marker, so the original takes the name and the copy the next free -N.
+        for item in sorted(batch, key=_is_marked_copy):
             if isinstance(item, Misplaced):
                 add_misplaced(item)
                 continue

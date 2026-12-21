@@ -1795,6 +1795,25 @@ def test_copy_next_to_a_renamed_original_may_take_the_suffix() -> None:
     assert rule is not None and rule.accepts("20141026-094654-1.006.jpg")
 
 
+def test_marked_copy_gets_the_suffix_whatever_the_path_order() -> None:
+    # The space before a marker sorts before the dot, so the copy comes first in path order, but the original takes the name.
+    paths = [
+        "2024/07/20240728_114232 1.heic",
+        "2024/07/20240728_114232.heic",
+        "2024/03/20240307_125603 (2).jpg",
+        "2024/03/20240307_125603.jpg",
+    ]
+    moments = {paths[0]: datetime(2024, 7, 28, 11, 42, 32), paths[2]: datetime(2024, 3, 7, 12, 56, 4)}
+    dates = {path: moments.get(path, moments[paths[0] if "0728" in path else paths[2]]) for path in paths}
+    lists = build_lists(paths, _lookup(dates))
+    assert {proposal.relative_path: proposal.proposed_name for proposal in lists.rename_candidates} == {
+        "2024/07/20240728_114232.heic": "20240728-114232.heic",
+        "2024/07/20240728_114232 1.heic": "20240728-114232-1.heic",
+        "2024/03/20240307_125603.jpg": "20240307-125604.jpg",
+        "2024/03/20240307_125603 (2).jpg": "20240307-125604-1.jpg",
+    }
+
+
 # A copy marker after a day and full time that only repeat the capture time (2021/08, 2021/10, 2022/06)
 
 FULL_TIME_COPY_NAMES = [
