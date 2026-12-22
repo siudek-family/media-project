@@ -188,7 +188,7 @@ The background worker exists only during the server lifespan. Shutdown cancels f
 
 The server proposes normalized names of the form `yyyyMMdd-HHmmss.<normalized stem>.<extension>` (or `yyyyMMdd-HHmmss.<extension>` when the stem only repeats that day or that day and time) but never renames anything itself. Apply a proposal or a format fix with `rename_media_file`, which accepts nothing else in the dated folders (see [Naming rules for rename_media_file](#naming-rules-for-rename_media_file)).
 
-The **dated library** has two zones: files directly in a root-level month folder `yyyy/MM` (a four-digit year and a `01`–`12` month), and files directly in an **event folder** one level below it, such as `2003/08/wakacje/`. A file in `yyyy/MM` must have a capture date in that month. A file in an event folder may also be from the following month, so a holiday from 28 August to 3 September fits in `2003/08/wakacje`, and `2006/12/sylwester` accepts January 2007. Files directly in a year folder (`2003/a.jpg`) or nested deeper than an event folder are reserved: they have no naming rule yet. All other paths have no naming rule.
+The **dated library** has two zones: files directly in a root-level month folder `yyyy/MM` (a four-digit year and a `01`–`12` month), and files in an **event folder** at any depth below it, such as `2003/08/wakacje/` or `2003/08/wakacje/dzien1/`. A file in `yyyy/MM` must have a capture date in that month. A file in an event folder may also be from the following month, so a holiday from 28 August to 3 September fits in `2003/08/wakacje`, and `2006/12/sylwester` accepts January 2007. Files directly in a year folder (`2003/a.jpg`) are reserved: they have no naming rule yet. All other paths have no naming rule.
 
 A file in the dated library is a **candidate** when its name does not already start with the date prefix `yyyyMMdd-HHmmss.` or `yyyyMMdd-HHmmss-N.`. Candidates are chosen from the in-memory index by path alone.
 
@@ -290,8 +290,8 @@ If exiftool is missing, this tool reports `unavailable` (still with format fixes
 
 | Source path | Accepted destination |
 | --- | --- |
-| `yyyy/MM/<file>` or `yyyy/MM/<event folder>/<file>` | Only the file's normalized name in the same folder. |
-| `yyyy/<file>`, or deeper than one event folder | None: no naming rule is defined there yet, so every rename is refused. |
+| `yyyy/MM/<file>`, or `<file>` at any depth below `yyyy/MM` | Only the file's normalized name in the same folder. |
+| `yyyy/<file>` | None: no naming rule is defined there yet, so every rename is refused. |
 | Anything else | Any same-folder name, as before. |
 
 In the dated library:

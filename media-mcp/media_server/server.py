@@ -180,9 +180,9 @@ def _acknowledge_mutation(coordinator: MediaFilesystemCoordinator, source: str, 
 def rename_media_file(source_path: str, destination_path: str) -> str:
     """Rename one regular file within its existing directory.
 
-    In yyyy/MM folders and event folders one level below them, only the file's normalized name (as get_rename_candidates
-    proposes it) is accepted, checked against the capture date; files directly in a yyyy folder or nested deeper cannot
-    be renamed yet. Elsewhere any name is accepted. Never overwrites.
+    In yyyy/MM folders and event folders at any depth below them, only the file's normalized name (as get_rename_candidates
+    proposes it) is accepted, checked against the capture date; files directly in a yyyy folder cannot be renamed yet.
+    Elsewhere any name is accepted. Never overwrites.
     """
     telemetry.note_paths(source_path=source_path, destination_path=destination_path)
     service, coordinator = _get_media_service(), _get_media_index()
@@ -258,7 +258,7 @@ def get_rename_candidates() -> str:
     and a counter that ends the stem, three digits or a number no greater than the day, keep only the counter:
     20061020-001.jpg becomes 20061020-201154.001.jpg; BURSTyyyyMMddHHmmssfff keeps only BURST when it matches; a full time up to
     3 s later or 10 s earlier still counts as the same) for up to 100
-    files in yyyy/MM folders or event folders one level below, from embedded capture dates read with exiftool (an Android video
+    files in yyyy/MM folders or event folders at any depth below them, from embedded capture dates read with exiftool (an Android video
     named yyyyMMdd_HHmmss, VID_yyyyMMdd_HHmmss or yyyyMMddHHmmss at the start of recording keeps that time when the QuickTime
     end time minus the length confirms it within 6 s, or the UTC start or end minus the length does at another whole quarter-hour offset
     from UTC-12:00 to UTC+14:00 as on a trip, and an .m4a voice recording named yyyy-MM-dd-HHmmss or yyyy-MM-dd HH-mm-ss

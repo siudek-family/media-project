@@ -620,14 +620,27 @@ async def test_rename_refused_without_capture_date(index_service: MediaFileServi
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("folder", ["2003/08/wakacje/dzien1", "2003/08/wakacje/dzien1/rano/aparat"])
+async def test_deeper_folders_accept_only_the_normalized_name(
+    index_service: MediaFileService, tmp_path: Path, capture_dates, folder: str
+) -> None:
+    from datetime import datetime
+
+    _files(tmp_path, f"{folder}/a.jpg")
+    async with server.index_lifespan(server.mcp):
+        capture_dates({f"{folder}/a.jpg": datetime(2003, 9, 2, 10, 0, 0)})
+        with pytest.raises(ToolError, match="normalized name"):
+            await _rename(f"{folder}/a.jpg", f"{folder}/b.jpg")
+        assert await _rename(f"{folder}/a.jpg", f"{folder}/20030902-100000.a.jpg") == f"{folder}/20030902-100000.a.jpg"
+
+
+@pytest.mark.anyio
 async def test_reserved_zone_refuses_and_other_paths_stay_free(index_service: MediaFileService, tmp_path: Path, capture_dates) -> None:
-    _files(tmp_path, "2003/HPIM0001.JPG", "2003/08/wakacje/dzien1/a.jpg", "dokumenty/skan 01.PDF", "2003/13/a b.jpg")
+    _files(tmp_path, "2003/HPIM0001.JPG", "dokumenty/skan 01.PDF", "2003/13/a b.jpg")
     async with server.index_lifespan(server.mcp):
         capture_dates({})
         with pytest.raises(ToolError, match="no naming rule is defined there yet"):
             await _rename("2003/HPIM0001.JPG", "2003/x.jpg")
-        with pytest.raises(ToolError, match="no naming rule is defined there yet"):
-            await _rename("2003/08/wakacje/dzien1/a.jpg", "2003/08/wakacje/dzien1/b.jpg")
         assert await _rename("dokumenty/skan 01.PDF", "dokumenty/skan_01.pdf") == "dokumenty/skan_01.pdf"
         assert await _rename("2003/13/a b.jpg", "2003/13/anything.jpg") == "2003/13/anything.jpg"
         assert (tmp_path / "media" / "2003" / "HPIM0001.JPG").exists()
