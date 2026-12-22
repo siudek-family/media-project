@@ -38,8 +38,9 @@ WARSAW = ZoneInfo("Europe/Warsaw")
         ("2003/08/HPIM0225.JPG", "month"),
         ("2003/08/wakacje/HPIM0230.JPG", "event"),
         ("2003/HPIM0001.JPG", "reserved"),
-        ("2003/08/wakacje/dzien1/a.jpg", "reserved"),
-        ("2003/08/wakacje/dzien1/rano/a.jpg", "reserved"),
+        ("2003/08/wakacje/dzien1/a.jpg", "event"),
+        ("2003/08/wakacje/dzien1/rano/a.jpg", "event"),
+        ("2003/13/wakacje/dzien1/a.jpg", "free"),
         ("dokumenty/skan 01.PDF", "free"),
         ("2003/13/a.jpg", "free"),
         ("2003/8/a.jpg", "free"),
@@ -149,7 +150,6 @@ def test_already_normalized_names_are_not_candidates(path: str) -> None:
         "Wakacje/2020/05/IMG_1.jpg",
         "2020/IMG_2.jpg",
         "2020/13/IMG_3.jpg",
-        "2020/05/event/day1/IMG_4.jpg",
         "2020/00/IMG_5.jpg",
         "20/05/IMG_6.jpg",
         "2020/5/IMG_7.jpg",
@@ -164,6 +164,19 @@ def test_camera_file_in_an_event_folder_is_a_candidate() -> None:
     item = candidate("2020/05/event/IMG_4.jpg")
     assert item == Candidate("2020/05/event/IMG_4.jpg", 2020, 5, "IMG_4.jpg")
     assert item.folder == "2020/05/event"
+
+
+@pytest.mark.parametrize("folder", ["2020/05/event/day1", "2020/05/event/day1/morning/camera"])
+def test_camera_file_in_a_deeper_folder_is_a_candidate(folder: str) -> None:
+    item = candidate(f"{folder}/IMG_4.jpg")
+    assert item == Candidate(f"{folder}/IMG_4.jpg", 2020, 5, "IMG_4.jpg")
+    assert item.folder == folder
+
+
+@pytest.mark.parametrize("folder", ["2020/05/event/day1", "2020/05/event/day1/morning/camera"])
+def test_deeper_folders_take_the_months_of_their_year_and_month(folder: str) -> None:
+    location = locate(f"{folder}/a.jpg")
+    assert location.allowed_months == ((2020, 5), (2020, 6))
 
 
 def test_name_with_another_date_format_is_still_a_candidate() -> None:
@@ -737,6 +750,16 @@ def test_candidate_with_empty_stem_is_not_proposed() -> None:
 
 
 # Misplaced files in event folders and by prefix
+
+
+@pytest.mark.parametrize("folder", ["2020/05/event/day1", "2020/05/event/day1/morning/camera"])
+def test_deeper_folders_get_proposals_misplaced_entries_and_format_fixes(folder: str) -> None:
+    paths = sorted([f"{folder}/20200512-143015.a.jpg", f"{folder}/a.jpg", f"{folder}/b.jpg", f"{folder}/c d/20200512-143015.a b.jpg"])
+    dates = {f"{folder}/a.jpg": datetime(2020, 5, 12, 14, 30, 15), f"{folder}/b.jpg": datetime(2019, 3, 2, 10, 0, 0)}
+    lists = build_lists(paths, _lookup(dates))
+    assert [item.proposed_name for item in lists.rename_candidates] == ["20200512-143015-1.a.jpg"]
+    assert [item.relative_path for item in lists.misplaced] == [f"{folder}/b.jpg"]
+    assert lists.format_fixes == [FormatFix(f"{folder}/c d/20200512-143015.a b.jpg", "20200512-143015.a_b.jpg")]
 
 
 def test_event_folder_outside_its_two_months_is_misplaced() -> None:

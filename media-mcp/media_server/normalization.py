@@ -24,10 +24,10 @@ DEFAULT_TIMEZONE = "Europe/Warsaw"
 DEFAULT_ZONE = ZoneInfo(DEFAULT_TIMEZONE)
 LOOKUP_BATCH = 40
 
-# Dated zones (design D1): directly in a root-level yyyy/MM folder, or directly in one event folder below it.
-_DATED_PATH = re.compile(r"(\d{4})/(0[1-9]|1[0-2])/(?:([^/]+)/)?([^/]+)")
-# Reserved zone: directly in a root-level year folder, or deeper than an event folder. No naming rule yet.
-_RESERVED_PATH = re.compile(r"\d{4}/[^/]+|\d{4}/(?:0[1-9]|1[0-2])/[^/]+/[^/]+/.+")
+# Dated zones (design D1): directly in a root-level yyyy/MM folder, or in an event folder at any depth below it.
+_DATED_PATH = re.compile(r"(\d{4})/(0[1-9]|1[0-2])/((?:[^/]+/)+)?([^/]+)")
+# Reserved zone: directly in a root-level year folder. No naming rule yet.
+_RESERVED_PATH = re.compile(r"\d{4}/[^/]+")
 # A root-level yyyy/MM folder and the folders below it, if any.
 _MONTH_FOLDER = re.compile(r"\d{4}/(?:0[1-9]|1[0-2])(?:/(.+))?", re.DOTALL)
 _DATE_PREFIX = re.compile(r"(\d{8})-(\d{6})(?:-\d+)?\.")
@@ -1016,9 +1016,7 @@ def required_name(
     if location.zone == "free":
         return None
     if location.zone == "reserved":
-        raise NamingRuleViolation(
-            f"{relative_path} is directly in a year folder or nested below an event folder; no naming rule is defined there yet."
-        )
+        raise NamingRuleViolation(f"{relative_path} is directly in a year folder; no naming rule is defined there yet.")
     prefixed, moment, original = split_prefix(location.name)
     if prefixed and moment is None:
         raise NamingRuleViolation(f"{relative_path} starts with a date prefix that is not a valid date; it has no normalized name.")
