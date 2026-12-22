@@ -17,13 +17,12 @@
 			"version": "3.15"
 		},
 		"ghcr.io/devcontainer-community/devcontainer-features/astral.sh-uv:1": {},
-		"ghcr.io/devcontainers/features/copilot-cli:1.1.4": {},
 		"ghcr.io/devcontainers/features/github-cli:1": {},
 		"ghcr.io/jrussellsmyth/devcontainer-features/openspec:1": {},
 		"ghcr.io/stu-bell/devcontainer-features/claude-code:0": { }
 	},
 
-	// SSH keys, Copilot CLI and Claude Code state live in named volumes declared in docker-compose.yml.
+	// SSH keys and Claude Code state live in named volumes declared in docker-compose.yml.
 
 	// Claude Code normally keeps ~/.claude.json outside ~/.claude; point its config dir
 	// at the volume so that file (login/onboarding state) is persisted as well.
@@ -32,7 +31,7 @@
 	},
 
 	// Install exiftool (the media-mcp tests read embedded capture dates with it), then set the mounted directories' owner to vscode and apply the permissions required by SSH.
-	"postCreateCommand": "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libimage-exiftool-perl && sudo chown -R vscode:vscode /home/vscode/.ssh /home/vscode/.copilot /home/vscode/.claude && chmod 700 /home/vscode/.ssh && find /home/vscode/.ssh -type f -exec chmod 600 {} +",
+	"postCreateCommand": "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libimage-exiftool-perl && sudo chown -R vscode:vscode /home/vscode/.ssh /home/vscode/.claude && chmod 700 /home/vscode/.ssh && find /home/vscode/.ssh -type f -exec chmod 600 {} +",
 	"customizations": {
 		"vscode": {
 			"extensions": [

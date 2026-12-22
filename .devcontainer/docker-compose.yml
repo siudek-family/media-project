@@ -13,9 +13,8 @@ services:
     command: sleep infinity
     volumes:
       - ..:/workspaces/media-project:cached
-      # Keep SSH keys, Copilot CLI and Claude Code state in volumes so they survive rebuilds.
+      # Keep SSH keys and Claude Code state in volumes so they survive rebuilds.
       - ssh:/home/vscode/.ssh
-      - copilot:/home/vscode/.copilot
       - claude:/home/vscode/.claude
       # The media library, read-only: changes go through the media-mcp server.
       - /mnt/x/OneDrive/Osobiste/Media:/mnt/media-ro:ro
@@ -51,7 +50,5 @@ services:
 volumes:
   ssh:
     name: media_project-ssh
-  copilot:
-    name: media_project-copilot
   claude:
     name: media_project-claude
