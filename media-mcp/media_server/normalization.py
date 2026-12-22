@@ -126,6 +126,9 @@ _SAVE_TIME_COUNTER_LATEST = 120
 # is saved, up to fifteen seconds after the time in the name.
 _SCREENSHOT = re.compile(r"Screenshot_([0-9]{8})[-_]([0-9]{6})((?:_.*)?)", re.DOTALL)
 _SCREENSHOT_WINDOW = range(-15, 4)
+# A stem that the DJI Mimo app names by the day and time it saved the file, then a counter, the app's timestamp and the kind
+# (dji_mimo_20250531_190116_0_1748714238879_photo), split around the day and time.
+_DJI_MIMO = re.compile(r"dji_mimo_([0-9]{8})_([0-9]{6})_(.+)", re.DOTALL)
 
 _DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
 # A burst marker with the day, time and milliseconds of the burst after it, as Google Camera names burst and portrait
@@ -560,6 +563,20 @@ def _without_screenshot_time(stem: str, moment: datetime) -> str | None:
     return f"Screenshot{match.group(3)}"
 
 
+def _without_dji_mimo_time(stem: str, moment: datetime) -> str | None:
+    """The rest of a DJI Mimo name after `dji_mimo_`, the day and the time when they are from ten seconds before `moment`
+    to three seconds after it; None otherwise."""
+    if (match := _DJI_MIMO.fullmatch(stem)) is None:
+        return None
+    try:
+        written = datetime.strptime(f"{match.group(1)}_{match.group(2)}", "%Y%m%d_%H%M%S")
+    except ValueError:
+        return None
+    if (written - moment.replace(tzinfo=None)).total_seconds() not in _TIME_TOLERANCE:
+        return None
+    return match.group(3)
+
+
 def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo = DEFAULT_ZONE) -> str | None:
     """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
 
@@ -584,6 +601,10 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     A screenshot name `Screenshot_yyyyMMdd-HHmmss_app` (or with `_` before the time, and with or without the app) keeps
     only `Screenshot` and the app when its time is up to fifteen seconds before `moment` or three seconds after it:
     `Screenshot_20221019-090628_Maps.jpg` captured at 09:06:39 becomes `20221019-090639.Screenshot_Maps.jpg`.
+
+    A DJI Mimo name `dji_mimo_yyyyMMdd_HHmmss_rest` keeps only `rest` when its day and time are from ten seconds before
+    `moment` to three seconds after it: `dji_mimo_20250531_190116_0_1748714238879_photo.jpg` captured at 19:01:16 becomes
+    `20250531-190116.0_1748714238879_photo.jpg`.
     """
     suffix = PurePosixPath(name).suffix
     stem = _repaired_stem(name[: len(name) - len(suffix)])
@@ -595,6 +616,8 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     remainder = "" if saved_later else without_matching_date(stem, moment, zone)
     if (screenshot := _without_screenshot_time(stem, moment)) is not None:
         remainder = screenshot
+    if (dji := _without_dji_mimo_time(stem, moment)) is not None:
+        remainder = dji
     if (copy := _COPY_MARKER.fullmatch(stem)) is not None:
         # A copy of a file whose leading date is left out gets the original's name, and with it the next free -N suffix.
         unmarked = without_matching_date(copy.group(1), moment, zone)
