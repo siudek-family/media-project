@@ -1997,6 +1997,39 @@ def test_name_without_a_dji_mimo_time_is_stable(name: str, moment: datetime, exp
     assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
 
 
+# DJI drone camera files named by the time recording started, from ten seconds before the capture time to three seconds after it
+DJI_CAMERA_NAMES = [
+    ("DJI_20260301143238_0001_D.MP4", datetime(2026, 3, 1, 14, 32, 39), "20260301-143239.0001_D.mp4"),
+    ("DJI_20260301144447_0002_D.JPG", datetime(2026, 3, 1, 14, 44, 47), "20260301-144447.0002_D.jpg"),
+    ("DJI_20260221161018_0001_D.MP4", datetime(2026, 2, 21, 16, 10, 20), "20260221-161020.0001_D.mp4"),
+    ("DJI_20260301143238_0001_D.MP4", datetime(2026, 3, 1, 14, 32, 35), "20260301-143235.0001_D.mp4"),
+]
+# A time outside the window, another day, digits after the time, no rest and another prefix keep the stem as before.
+NOT_DJI_CAMERA_NAMES = [
+    ("DJI_20260301143238_0001_D.MP4", datetime(2026, 3, 1, 14, 33, 30), "20260301-143330.DJI_20260301143238_0001_D.mp4"),
+    ("DJI_20260301143238_0001_D.MP4", datetime(2026, 3, 1, 14, 32, 20), "20260301-143220.DJI_20260301143238_0001_D.mp4"),
+    ("DJI_20260228143238_0001_D.MP4", datetime(2026, 3, 1, 14, 32, 38), "20260301-143238.DJI_20260228143238_0001_D.mp4"),
+    ("DJI_202603011432381_0001_D.MP4", datetime(2026, 3, 1, 14, 32, 38), "20260301-143238.DJI_202603011432381_0001_D.mp4"),
+    ("DJI_20260301143238_.MP4", datetime(2026, 3, 1, 14, 32, 38), "20260301-143238.DJI_20260301143238_.mp4"),
+    ("DJI_20260301143238.MP4", datetime(2026, 3, 1, 14, 32, 38), "20260301-143238.DJI_20260301143238.mp4"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DJI_CAMERA_NAMES)
+def test_dji_camera_time_is_left_out(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), NOT_DJI_CAMERA_NAMES)
+def test_other_dji_camera_names_keep_the_time(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DJI_CAMERA_NAMES)
+def test_name_without_a_dji_camera_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
 # iPhone voice recorder exports: the name holds the local start, QuickTime CreateDate (UTC) the end or a time up to a
 # minute before the start (real files from 2018/09).
 RECORDER_END = "QuickTime:CreateDate - QuickTime:Duration"
