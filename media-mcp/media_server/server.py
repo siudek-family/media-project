@@ -245,7 +245,8 @@ def get_rename_candidates() -> str:
     Screenshot_yyyyMMdd-HHmmss_app (or _ before the time, with or without the app) up to 15 s before the capture time keeps
     only Screenshot and the app: Screenshot_20221019-090628_Maps.jpg becomes 20221019-090639.Screenshot_Maps.jpg;
     dji_mimo_yyyyMMdd_HHmmss_rest up to 10 s before the capture time or 3 s after it keeps only rest:
-    dji_mimo_20250531_190116_0_1748714238879_photo.jpg becomes 20250531-190116.0_1748714238879_photo.jpg;
+    dji_mimo_20250531_190116_0_1748714238879_photo.jpg becomes 20250531-190116.0_1748714238879_photo.jpg, and so does
+    DJI_yyyyMMddHHmmss_rest: DJI_20260301143238_0001_D.MP4 becomes 20260301-143239.0001_D.mp4;
     a copy marker such as " 1" or " (2)" at the end is left out with such a date: 20141026_006 1.jpg becomes
     20141026-094654-1.006.jpg, and a matching
     yyyyMMdd_HHmmss (also after IMG_ or VID_) with " 1", " (2)", "_1" or "~2" after it (no leading zero) is left out whole:

@@ -129,6 +129,9 @@ _SCREENSHOT_WINDOW = range(-15, 4)
 # A stem that the DJI Mimo app names by the day and time it saved the file, then a counter, the app's timestamp and the kind
 # (dji_mimo_20250531_190116_0_1748714238879_photo), split around the day and time.
 _DJI_MIMO = re.compile(r"dji_mimo_([0-9]{8})_([0-9]{6})_(.+)", re.DOTALL)
+# A stem that a DJI drone camera names by the day and time it started recording, then a counter and the stream
+# (DJI_20260301143238_0001_D), split around the day and time.
+_DJI_CAMERA = re.compile(r"DJI_([0-9]{8})([0-9]{6})_(.+)", re.DOTALL)
 
 _DATED_ALBUM = re.compile(r"([0-9]+)_([0-9]{1,2})(?:-([0-9]{1,2}))?\.([0-9]{1,2})\.([0-9]{4})(?:_.*)?", re.DOTALL)
 # A burst marker with the day, time and milliseconds of the burst after it, as Google Camera names burst and portrait
@@ -564,9 +567,9 @@ def _without_screenshot_time(stem: str, moment: datetime) -> str | None:
 
 
 def _without_dji_mimo_time(stem: str, moment: datetime) -> str | None:
-    """The rest of a DJI Mimo name after `dji_mimo_`, the day and the time when they are from ten seconds before `moment`
-    to three seconds after it; None otherwise."""
-    if (match := _DJI_MIMO.fullmatch(stem)) is None:
+    """The rest of a DJI Mimo name after `dji_mimo_` or of a DJI camera name after `DJI_`, the day and the time when they are
+    from ten seconds before `moment` to three seconds after it; None otherwise."""
+    if (match := _DJI_MIMO.fullmatch(stem) or _DJI_CAMERA.fullmatch(stem)) is None:
         return None
     try:
         written = datetime.strptime(f"{match.group(1)}_{match.group(2)}", "%Y%m%d_%H%M%S")
@@ -604,7 +607,8 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
 
     A DJI Mimo name `dji_mimo_yyyyMMdd_HHmmss_rest` keeps only `rest` when its day and time are from ten seconds before
     `moment` to three seconds after it: `dji_mimo_20250531_190116_0_1748714238879_photo.jpg` captured at 19:01:16 becomes
-    `20250531-190116.0_1748714238879_photo.jpg`.
+    `20250531-190116.0_1748714238879_photo.jpg`. A DJI camera name `DJI_yyyyMMddHHmmss_rest` is judged the same way:
+    `DJI_20260301143238_0001_D.MP4` captured at 14:32:39 becomes `20260301-143239.0001_D.mp4`.
     """
     suffix = PurePosixPath(name).suffix
     stem = _repaired_stem(name[: len(name) - len(suffix)])
