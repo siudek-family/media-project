@@ -1851,6 +1851,60 @@ NOT_FULL_TIME_COPY_NAMES = [
 ]
 
 
+COMPACT_CAMERA_COPY_NAMES = [
+    (
+        "IMG20250329210112 1.jpg",
+        datetime(2025, 3, 29, 21, 1, 12),
+        {"20250329-210112.img20250329210112.jpg"},
+        "20250329-210112-1.IMG20250329210112.jpg",
+    ),
+    ("IMG20250329210112 1.jpg", datetime(2025, 3, 29, 21, 1, 12), set(), "20250329-210112.IMG20250329210112.jpg"),
+    (
+        "IMG20250329210112 (2).jpg",
+        datetime(2025, 3, 29, 21, 1, 12),
+        {"20250329-210112.img20250329210112.jpg"},
+        "20250329-210112-1.IMG20250329210112.jpg",
+    ),
+    (
+        "VID20250329210112 1.mp4",
+        datetime(2025, 3, 29, 21, 1, 12),
+        {"20250329-210112.vid20250329210112.mp4"},
+        "20250329-210112-1.VID20250329210112.mp4",
+    ),
+    (
+        "IMG20250329210102 1.jpg",
+        datetime(2025, 3, 29, 21, 1, 12),
+        {"20250329-210112.img20250329210102.jpg"},
+        "20250329-210112-1.IMG20250329210102.jpg",
+    ),
+    (
+        "IMG20250329210115 1.jpg",
+        datetime(2025, 3, 29, 21, 1, 12),
+        {"20250329-210112.img20250329210115.jpg"},
+        "20250329-210112-1.IMG20250329210115.jpg",
+    ),
+]
+NOT_COMPACT_CAMERA_COPY_NAMES = [
+    ("IMG20250329210101 1.jpg", datetime(2025, 3, 29, 21, 1, 12), "20250329-210112.IMG20250329210101_1.jpg"),
+    ("IMG20250329210116 1.jpg", datetime(2025, 3, 29, 21, 1, 12), "20250329-210112.IMG20250329210116_1.jpg"),
+    ("IMG20250329210112 01.jpg", datetime(2025, 3, 29, 21, 1, 12), "20250329-210112.IMG20250329210112_01.jpg"),
+    ("IMG20250328210112 1.jpg", datetime(2025, 3, 29, 21, 1, 12), "20250329-210112.IMG20250328210112_1.jpg"),
+    ("IMG202503292101121 1.jpg", datetime(2025, 3, 29, 21, 1, 12), "20250329-210112.IMG202503292101121_1.jpg"),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "taken", "expected"), COMPACT_CAMERA_COPY_NAMES)
+def test_copy_marker_after_a_compact_camera_name_keeps_the_original_stem(
+    name: str, moment: datetime, taken: set[str], expected: str
+) -> None:
+    assert normalized_name(name, moment, taken) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), NOT_COMPACT_CAMERA_COPY_NAMES)
+def test_other_compact_camera_copies_keep_the_marker(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
 @pytest.mark.parametrize(("name", "moment", "taken", "expected"), FULL_TIME_COPY_NAMES)
 def test_copy_marker_after_a_matching_full_time_is_left_out(name: str, moment: datetime, taken: set[str], expected: str) -> None:
     assert normalized_name(name, moment, taken) == expected
