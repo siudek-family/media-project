@@ -1954,6 +1954,49 @@ def test_screenshot_next_to_another_at_the_same_time_takes_a_suffix() -> None:
     )
 
 
+# DJI Mimo app files named by the time they were saved, from ten seconds before the capture time to three seconds after it
+# (2025/05 and 2025/06)
+
+DJI_MIMO_NAMES = [
+    ("dji_mimo_20250531_190116_0_1748714238879_photo.jpg", datetime(2025, 5, 31, 19, 1, 16), "20250531-190116.0_1748714238879_photo.jpg"),
+    ("dji_mimo_20250622_131454_0_1750596595662_photo.jpg", datetime(2025, 6, 22, 13, 14, 53), "20250622-131453.0_1750596595662_photo.jpg"),
+    ("dji_mimo_20250622_131454_0_1750596595662_photo.jpg", datetime(2025, 6, 22, 13, 14, 57), "20250622-131457.0_1750596595662_photo.jpg"),
+    ("dji_mimo_20250622_131454_0_1750596595662_video.mp4", datetime(2025, 6, 22, 13, 14, 57), "20250622-131457.0_1750596595662_video.mp4"),
+]
+# A time outside the window, another day, digits after the time, no rest and another word keep the stem as before.
+NOT_DJI_MIMO_NAMES = [
+    ("dji_mimo_20250622_131454_0_1_photo.jpg", datetime(2025, 6, 22, 13, 15, 5), "20250622-131505.dji_mimo_20250622_131454_0_1_photo.jpg"),
+    ("dji_mimo_20250622_131454_0_1_photo.jpg", datetime(2025, 6, 22, 13, 14, 50), "20250622-131450.dji_mimo_20250622_131454_0_1_photo.jpg"),
+    ("dji_mimo_20250621_131454_0_1_photo.jpg", datetime(2025, 6, 22, 13, 14, 54), "20250622-131454.dji_mimo_20250621_131454_0_1_photo.jpg"),
+    (
+        "dji_mimo_20250622_1314541_0_1_photo.jpg",
+        datetime(2025, 6, 22, 13, 14, 54),
+        "20250622-131454.dji_mimo_20250622_1314541_0_1_photo.jpg",
+    ),
+    ("dji_mimo_20250622_131454_.jpg", datetime(2025, 6, 22, 13, 14, 54), "20250622-131454.dji_mimo_20250622_131454_.jpg"),
+    (
+        "dji_export_20250622_131454_1_editor.mp4",
+        datetime(2025, 6, 22, 13, 14, 54),
+        "20250622-131454.dji_export_20250622_131454_1_editor.mp4",
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DJI_MIMO_NAMES)
+def test_dji_mimo_time_is_left_out(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), NOT_DJI_MIMO_NAMES)
+def test_other_dji_names_keep_the_time(name: str, moment: datetime, expected: str) -> None:
+    assert normalized_name(name, moment, set()) == expected
+
+
+@pytest.mark.parametrize(("name", "moment", "expected"), DJI_MIMO_NAMES)
+def test_name_without_a_dji_mimo_time_is_stable(name: str, moment: datetime, expected: str) -> None:
+    assert find_format_fixes([f"{moment:%Y/%m}/{expected}"]) == CandidateLists()
+
+
 # iPhone voice recorder exports: the name holds the local start, QuickTime CreateDate (UTC) the end or a time up to a
 # minute before the start (real files from 2018/09).
 RECORDER_END = "QuickTime:CreateDate - QuickTime:Duration"
