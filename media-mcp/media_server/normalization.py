@@ -84,6 +84,9 @@ _CAMERA_TIME_COPY = re.compile(r"[0-9]{8}_[0-9]{2}_[0-9]{2}_[0-9]{2}(?:\s+[0-9]+
 # A copy marker that ends a stem: whitespace and digits, as file managers add to a second copy (20141026_006 1), or
 # whitespace and digits in parentheses, as Windows does (20160308_001 (2)).
 _COPY_MARKER = re.compile(r"(.*\S)\s+(?:[0-9]+|\([0-9]+\))", re.DOTALL)
+# `IMGyyyyMMddHHmmss` or `VIDyyyyMMddHHmmss` (an Android camera that writes no `_`) with a copy marker after it, as file managers
+# add to a second copy (IMG20250329210112 1).
+_COMPACT_CAMERA_COPY = re.compile(r"((?:IMG|VID)([0-9]{8})([0-9]{6}))(?:\s+[1-9][0-9]?|\s*\([1-9][0-9]?\))")
 # A stem of only a day and full time with a copy marker after it: a number of one or two digits without a leading zero
 # after whitespace (20210818_145545 1), the same in parentheses, or after `_`, as Samsung phones name a second photo
 # taken in the same second (20211010_154130_1), or after `~`, as the Google Photos editor names an edited copy
@@ -580,6 +583,20 @@ def _without_dji_mimo_time(stem: str, moment: datetime) -> str | None:
     return match.group(3)
 
 
+def _without_compact_camera_copy_marker(stem: str, moment: datetime) -> str | None:
+    """`IMGyyyyMMddHHmmss` or `VIDyyyyMMddHHmmss` of a copy name when its time is from ten seconds before `moment` to three
+    seconds after it, so that the copy gets the original's stem; None otherwise."""
+    if (match := _COMPACT_CAMERA_COPY.fullmatch(stem)) is None:
+        return None
+    try:
+        written = datetime.strptime(f"{match.group(2)}_{match.group(3)}", "%Y%m%d_%H%M%S")
+    except ValueError:
+        return None
+    if (written - moment.replace(tzinfo=None)).total_seconds() not in _TIME_TOLERANCE:
+        return None
+    return match.group(1)
+
+
 def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo = DEFAULT_ZONE) -> str | None:
     """The normalized form of an original name (without a date prefix) for a date, with the lowest free -N suffix.
 
@@ -609,6 +626,11 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
     `moment` to three seconds after it: `dji_mimo_20250531_190116_0_1748714238879_photo.jpg` captured at 19:01:16 becomes
     `20250531-190116.0_1748714238879_photo.jpg`. A DJI camera name `DJI_yyyyMMddHHmmss_rest` is judged the same way:
     `DJI_20260301143238_0001_D.MP4` captured at 14:32:39 becomes `20260301-143239.0001_D.mp4`.
+
+    A copy name `IMGyyyyMMddHHmmss N` or `VIDyyyyMMddHHmmss N` (no `_`, a number of one or two digits without a leading zero
+    after whitespace or in parentheses) whose time is from ten seconds before `moment` to three seconds after it keeps the
+    stem without the marker, as the original has it: `IMG20250329210112 1.jpg` captured at 21:01:12 becomes
+    `20250329-210112-1.IMG20250329210112.jpg` next to `20250329-210112.IMG20250329210112.jpg`.
     """
     suffix = PurePosixPath(name).suffix
     stem = _repaired_stem(name[: len(name) - len(suffix)])
@@ -627,6 +649,8 @@ def normalized_name(name: str, moment: datetime, taken: set[str], zone: ZoneInfo
         unmarked = without_matching_date(copy.group(1), moment, zone)
         if unmarked and unmarked != copy.group(1):
             remainder = unmarked
+    if (compact := _without_compact_camera_copy_marker(stem, moment)) is not None:
+        remainder = compact
     # A copy of a photo whose full time only repeats the capture time gets the capture time alone, with the next free -N.
     if (marked := _FULL_TIME_COPY.fullmatch(stem)) is not None and not without_matching_date(marked.group(1), moment, zone):
         remainder = ""
@@ -643,7 +667,7 @@ def _is_marked_copy(item: Candidate | Misplaced) -> bool:
     if isinstance(item, Misplaced):
         return False
     stem = PurePosixPath(item.name).stem
-    return _COPY_MARKER.fullmatch(stem) is not None or _FULL_TIME_COPY.fullmatch(stem) is not None
+    return any(pattern.fullmatch(stem) is not None for pattern in (_COPY_MARKER, _FULL_TIME_COPY, _COMPACT_CAMERA_COPY))
 
 
 def month_folder(moment: datetime) -> str:

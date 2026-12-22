@@ -251,6 +251,8 @@ def get_rename_candidates() -> str:
     20141026-094654-1.006.jpg, and a matching
     yyyyMMdd_HHmmss (also after IMG_ or VID_) with " 1", " (2)", "_1" or "~2" after it (no leading zero) is left out whole:
     20061020_201154_1.jpg becomes 20061020-201154-1.jpg next to the original, and so does IMG_20061020_201154_1.jpg;
+    IMGyyyyMMddHHmmss or VIDyyyyMMddHHmmss with such a marker keeps its stem without the marker: IMG20250329210112 1.jpg
+    becomes 20250329-210112-1.IMG20250329210112.jpg next to the original;
     nnn_d-d.M.yyyy_title keeps only the counter
     nnn when the capture day is in the range: 001_15-17.08.2014_Kazimierz.jpg becomes 20140815-133949.001.jpg; a day, a hyphen
     and a counter that ends the stem, three digits or a number no greater than the day, keep only the counter:
