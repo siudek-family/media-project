@@ -67,16 +67,19 @@ def test_month_folder_allows_only_its_month() -> None:
     assert not location.allows(datetime(2003, 7, 31))
 
 
-def test_event_folder_allows_the_next_month() -> None:
+def test_event_folder_allows_the_previous_and_the_next_month() -> None:
     location = locate("2003/08/wakacje/a.jpg")
-    assert location.allows(datetime(2003, 9, 3)) and location.allows(datetime(2003, 8, 28))
-    assert not location.allows(datetime(2003, 10, 1)) and not location.allows(datetime(2003, 7, 31))
+    assert location.allows(datetime(2003, 7, 1)) and location.allows(datetime(2003, 9, 30, 23, 59, 59))
+    assert not location.allows(datetime(2003, 10, 1)) and not location.allows(datetime(2003, 6, 30, 23, 59, 59))
 
 
 def test_event_folder_year_boundary() -> None:
     location = locate("2006/12/sylwester/a.jpg")
-    assert location.allowed_months == ((2006, 12), (2007, 1))
+    assert location.allowed_months == ((2006, 11), (2006, 12), (2007, 1))
     assert location.allows(datetime(2007, 1, 1, 0, 52, 57))
+    january = locate("2007/01/sylwester/a.jpg")
+    assert january.allowed_months == ((2006, 12), (2007, 1), (2007, 2))
+    assert january.allows(datetime(2006, 12, 31, 23, 10))
 
 
 @pytest.mark.parametrize("path", ["2003/HPIM0001.JPG", "dokumenty/a.jpg"])
@@ -176,7 +179,7 @@ def test_camera_file_in_a_deeper_folder_is_a_candidate(folder: str) -> None:
 @pytest.mark.parametrize("folder", ["2020/05/event/day1", "2020/05/event/day1/morning/camera"])
 def test_deeper_folders_take_the_months_of_their_year_and_month(folder: str) -> None:
     location = locate(f"{folder}/a.jpg")
-    assert location.allowed_months == ((2020, 5), (2020, 6))
+    assert location.allowed_months == ((2020, 4), (2020, 5), (2020, 6))
 
 
 def test_name_with_another_date_format_is_still_a_candidate() -> None:
@@ -765,7 +768,7 @@ def test_deeper_folders_get_proposals_misplaced_entries_and_format_fixes(folder:
 def test_event_folder_outside_its_two_months_is_misplaced() -> None:
     path = "2003/08/wakacje/IMG_7.jpg"
     lists = build_lists([path], _lookup({path: datetime(2003, 10, 1, 9, 0, 0)}))
-    assert lists.misplaced == [Misplaced(path, "2003-10-01T09:00:00", None, "ExifIFD:DateTimeOriginal", ("2003/08", "2003/09"))]
+    assert lists.misplaced == [Misplaced(path, "2003-10-01T09:00:00", None, "ExifIFD:DateTimeOriginal", ("2003/07", "2003/08", "2003/09"))]
 
 
 def test_prefixed_file_in_the_wrong_month_is_misplaced_without_lookup() -> None:

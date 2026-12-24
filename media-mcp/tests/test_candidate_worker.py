@@ -270,7 +270,7 @@ def test_event_folder_misplaced_entry_has_allowed_months(setup) -> None:
             "relative_path": "2020/05/event/x.jpg",
             "capture_time": "2020-07-01T08:00:00",
             "source_tag": "ExifIFD:DateTimeOriginal",
-            "allowed_months": ("2020/05", "2020/06"),
+            "allowed_months": ("2020/04", "2020/05", "2020/06"),
         }
     ]
 

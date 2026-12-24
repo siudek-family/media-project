@@ -196,12 +196,13 @@ class Location:
 
     @property
     def allowed_months(self) -> tuple[tuple[int, int], ...]:
-        """(year, month) pairs a capture date may fall in: the folder's month, and in an event folder also the next one."""
+        """(year, month) pairs a capture date may fall in: the folder's month, and in an event folder also the previous and the next one."""
         if self.zone == "month":
             return ((self.year, self.month),)
         if self.zone == "event":
+            previous = (self.year - 1, 12) if self.month == 1 else (self.year, self.month - 1)
             following = (self.year + 1, 1) if self.month == 12 else (self.year, self.month + 1)
-            return ((self.year, self.month), following)
+            return (previous, (self.year, self.month), following)
         return ()
 
     def allows(self, moment: datetime) -> bool:
