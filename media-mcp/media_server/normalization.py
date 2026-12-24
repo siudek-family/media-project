@@ -175,8 +175,14 @@ _TAG_PRIORITY: tuple[tuple[re.Pattern[str], bool], ...] = tuple(
         (r"Track(\d+):MediaCreateDate", True),
         (r"H264:DateTimeOriginal", False),
         (r"PNG:CreationTime", False),
+        (r"Nikon:DateTimeOriginal", False),
+        (r"RIFF:DateTimeOriginal", False),
+        (r"RIFF:DateCreated\+TimeCreated", False),
     )
 )
+
+# Sound recorders write the day and the time of a RIFF file in two tags, which are read as one value.
+_RIFF_DATE, _RIFF_TIME, _RIFF_DATE_TIME = "RIFF:DateCreated", "RIFF:TimeCreated", "RIFF:DateCreated+TimeCreated"
 
 # An XMP DateCreated at noon, which holds only the day when a date is corrected by hand, and the tag read in its place.
 _XMP_DATE_CREATED = re.compile(r"XMP-[\w-]+:DateCreated")
@@ -805,6 +811,8 @@ def capture_date(
     An XMP `DateCreated` of exactly 12:00:00 is a day written without its time, as when a wrong video date is corrected
     by hand: UserData `DateTimeOriginal` on the same day, which iPhone videos hold, is the capture time instead.
     """
+    if _RIFF_DATE in tags and _RIFF_TIME in tags:
+        tags = {**tags, _RIFF_DATE_TIME: f"{tags[_RIFF_DATE]} {tags[_RIFF_TIME]}"}
     local = is_local_time_camera(tags, local_cameras)
     for pattern, utc in _TAG_PRIORITY:
         matches = [(key, pattern.fullmatch(key)) for key in tags]
