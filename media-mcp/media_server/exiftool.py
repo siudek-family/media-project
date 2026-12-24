@@ -27,6 +27,10 @@ DATE_TAGS = (
     "-QuickTime:MediaCreateDate",
     "-H264:DateTimeOriginal",
     "-PNG:CreationTime",
+    "-Nikon:DateTimeOriginal",
+    "-RIFF:DateTimeOriginal",
+    "-RIFF:DateCreated",
+    "-RIFF:TimeCreated",
 )
 # Camera make and model, from whichever group reports them, to recognize cameras that store local time in QuickTime dates.
 CAMERA_TAGS = ("-Make", "-Model")

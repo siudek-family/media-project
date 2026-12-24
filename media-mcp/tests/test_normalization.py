@@ -205,6 +205,33 @@ def test_keys_creation_date_precedes_exif_create_date() -> None:
     assert capture_date(tags, WARSAW).source_tag == "Keys:CreationDate"
 
 
+@pytest.mark.parametrize(
+    ("tags", "moment", "source"),
+    [
+        ({"Nikon:DateTimeOriginal": "2010:08:06 17:50:55"}, datetime(2010, 8, 6, 17, 50, 55), "Nikon:DateTimeOriginal"),
+        ({"RIFF:DateTimeOriginal": "2008:07:17 12:20:02"}, datetime(2008, 7, 17, 12, 20, 2), "RIFF:DateTimeOriginal"),
+        (
+            {"RIFF:DateCreated": "2011:01:28", "RIFF:TimeCreated": "21:53:40.000"},
+            datetime(2011, 1, 28, 21, 53, 40),
+            "RIFF:DateCreated+TimeCreated",
+        ),
+        (
+            {"PNG:CreationTime": "2020:05:12 14:30:15", "Nikon:DateTimeOriginal": "2010:08:06 17:50:55"},
+            datetime(2020, 5, 12, 14, 30, 15),
+            "PNG:CreationTime",
+        ),
+    ],
+)
+def test_nikon_and_riff_dates_are_the_last_fallbacks(tags: dict[str, str], moment: datetime, source: str) -> None:
+    assert capture_date(tags, ZoneInfo("Europe/Warsaw")) == CaptureDate(moment, source)
+
+
+@pytest.mark.parametrize("key", ["RIFF:DateCreated", "RIFF:TimeCreated"])
+def test_half_of_the_riff_date_pair_is_no_capture_date(key: str) -> None:
+    value = "2011:01:28" if key == "RIFF:DateCreated" else "21:53:40.000"
+    assert capture_date({key: value}, ZoneInfo("Europe/Warsaw")) is None
+
+
 @pytest.mark.parametrize("key", ["QuickTime:CreateDate", "Track1:MediaCreateDate", "H264:DateTimeOriginal"])
 def test_xmp_date_corrects_a_wrong_video_date(key: str) -> None:
     tags = {key: "2022:07:31 22:17:58", "XMP-photoshop:DateCreated": "2022:07:31 22:17:28+02:00"}
